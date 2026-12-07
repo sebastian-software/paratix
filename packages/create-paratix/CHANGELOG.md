@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.0](https://github.com/sebastian-software/paratix/compare/create-paratix-v0.26.0...create-paratix-v0.27.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** apply pending Renovate dashboard updates and security fixes ([#311](https://github.com/sebastian-software/paratix/issues/311)) ([56984d6](https://github.com/sebastian-software/paratix/commit/56984d64e642594a77f594ad28d70308ead542c7)), closes [#58](https://github.com/sebastian-software/paratix/issues/58)
+
 ## [0.26.0](https://github.com/sebastian-software/paratix/compare/create-paratix-v0.25.0...create-paratix-v0.26.0) (2026-11-11)
 
 
