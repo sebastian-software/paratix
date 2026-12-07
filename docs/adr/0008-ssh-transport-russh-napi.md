@@ -628,7 +628,9 @@ spike ran `russh` 0.65.0 and `russh-sftp` 3.0.1); this section records what chan
     (`client/mod.rs:2063-2085`; the rekey limit stays 1 GiB, `lib_inner.rs:289-290`). #260 remains
     open.
   - New tightenings in russh: a certificate that is not a host certificate gives `UnknownKey`,
-    which the binding reports as `HOST_KEY_REJECTED` before the JS verifier runs; the host-key and
+    which the binding reports as `HOST_KEY_REJECTED` without a `detail` and before the JS verifier
+    runs (0.65.1 called the verifier with `certificate-type-invalid`; the host-certificate
+    integration test pins the new behavior); the host-key and
     signature algorithms must match the negotiated one (`WrongServerSig` otherwise); an unsolicited
     `USERAUTH_FAILURE` gives `Inconsistent`; `CHANNEL_OPEN_*` replies are accepted only for pending
     requests.
