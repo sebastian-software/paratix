@@ -33,7 +33,7 @@
   "engines": {
     "node": ">=24.0.0"
   },
-  "packageManager": "pnpm@12.11.2",
+  "packageManager": "pnpm@12.26.0",
   "devDependencies": {
     "@cspell/dict-de-de": "^4.1.4",
     "@types/node": "24.19.4",
