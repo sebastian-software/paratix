@@ -25,12 +25,12 @@
   },
   "dependencies": {
     "@paratix/ssh-native": "workspace:*",
-    "commander": "^15.0.0",
+    "commander": "^15.1.0",
     "picocolors": "^1.1.1",
     "tsx": "^4.23.15"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "@types/ssh2": "^1.15.6",
     "@vitest/coverage-v8": "5.0.4",
     "ssh2": "^1.16.0",

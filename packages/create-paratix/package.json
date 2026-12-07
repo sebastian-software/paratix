@@ -27,7 +27,7 @@
     "@paratix/ssh-native": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "24.19.4",
     "tsup": "^8.4.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "5.0.4"

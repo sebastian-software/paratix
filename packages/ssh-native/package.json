@@ -36,8 +36,8 @@
     "test:smoke": "node test/smoke/smoke.mjs"
   },
   "devDependencies": {
-    "@napi-rs/cli": "3.10.9",
-    "@types/node": "24.19.2",
+    "@napi-rs/cli": "3.11.1",
+    "@types/node": "24.19.4",
     "ssh2": "^1.17.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
