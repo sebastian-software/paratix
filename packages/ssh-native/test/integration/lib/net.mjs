@@ -48,33 +48,60 @@ export async function freePorts(count) {
   }
 }
 
+/** RFC 4253, section 4.2: the identification line is at most 255 bytes with CR LF. */
+const MAX_BANNER_BYTES = 255
+
 /**
- * One probe. It settles on the first of: data (the banner check), an
- * error, the peer closing or ending the connection (e.g. a Docker port
- * proxy that accepts before sshd listens), or a hard timer that does not
- * depend on socket activity.
+ * One probe that reads the server's identification line. It settles on the
+ * first of: the complete line (or a first chunk that is no SSH banner), an
+ * error, the peer closing or ending the connection (e.g. a Docker port proxy
+ * that accepts before sshd listens), or a hard timer that does not depend
+ * on socket activity.
+ *
+ * @param port local port
+ * @param timeoutMs deadline of this probe
+ * @returns the banner without its line ending (`SSH-2.0-...`), or `null`
+ *   when no SSH server greeted
+ */
+export function readBanner(port, timeoutMs = PROBE_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: "127.0.0.1", port })
+    let settled = false
+    let received = ""
+    const done = (/** @type {string | null} */ banner) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(banner)
+    }
+    const timer = setTimeout(() => done(null), timeoutMs)
+    socket.on("data", (data) => {
+      received += data.toString("latin1")
+      if (!received.startsWith("SSH-".slice(0, received.length))) {
+        done(null)
+        return
+      }
+      const end = received.indexOf("\n")
+      if (end > MAX_BANNER_BYTES - 1) done(null)
+      else if (end !== -1) done(received.slice(0, end).replace(/\r$/v, ""))
+      else if (received.length > MAX_BANNER_BYTES) done(null)
+    })
+    socket.once("error", () => done(null))
+    socket.once("end", () => done(null))
+    socket.once("close", () => done(null))
+  })
+}
+
+/**
+ * One probe (see `readBanner()`).
  *
  * @param port local port
  * @param timeoutMs deadline of this probe
  * @returns whether an SSH server greets with its banner
  */
-export function probeBanner(port, timeoutMs = PROBE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    const socket = createConnection({ host: "127.0.0.1", port })
-    let settled = false
-    const done = (/** @type {boolean} */ ok) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      socket.destroy()
-      resolve(ok)
-    }
-    const timer = setTimeout(() => done(false), timeoutMs)
-    socket.once("data", (data) => done(data.toString("latin1").startsWith("SSH-")))
-    socket.once("error", () => done(false))
-    socket.once("end", () => done(false))
-    socket.once("close", () => done(false))
-  })
+export async function probeBanner(port, timeoutMs = PROBE_TIMEOUT_MS) {
+  return (await readBanner(port, timeoutMs)) !== null
 }
 
 /**
@@ -90,7 +117,7 @@ export function probeBanner(port, timeoutMs = PROBE_TIMEOUT_MS) {
  * @param port local port
  * @param timeoutMs deadline
  * @param [options] server process and abort signal (WaitOptions)
- * @returns resolves once the banner arrived
+ * @returns the banner (see `readBanner()`) once it arrived
  */
 export async function waitForBanner(port, timeoutMs, options = {}) {
   const { process, signal } = /** @type {WaitOptions} */ (options)
@@ -102,7 +129,8 @@ export async function waitForBanner(port, timeoutMs, options = {}) {
     }
     const probeMs = Math.max(1, Math.min(PROBE_TIMEOUT_MS, deadline - Date.now()))
     // eslint-disable-next-line no-await-in-loop -- polling one port in order
-    if (await probeBanner(port, probeMs)) return
+    const banner = await readBanner(port, probeMs)
+    if (banner !== null) return banner
     // eslint-disable-next-line no-await-in-loop -- polling interval
     await sleep(POLL_MS)
   }
@@ -115,8 +143,8 @@ export async function waitForBanner(port, timeoutMs, options = {}) {
  * @param ports local ports
  * @param timeoutMs deadline per port
  * @param [options] server process and abort signal (WaitOptions)
- * @returns resolves once all ports greeted
+ * @returns every port's banner, in the order of `ports`, once all greeted
  */
 export async function waitForBanners(ports, timeoutMs, options = {}) {
-  await Promise.all(ports.map((port) => waitForBanner(port, timeoutMs, options)))
+  return await Promise.all(ports.map((port) => waitForBanner(port, timeoutMs, options)))
 }

@@ -22,13 +22,13 @@ const PROFILE_PORTS = {
 // The full-file-system test writes more than this into the tmpfs.
 export const FULL_FS_PATH = "/mnt/full"
 const FULL_FS_SIZE = "1m"
-const BUILD_TIMEOUT_MS = 600_000
-const READY_TIMEOUT_MS = 30_000
+export const BUILD_TIMEOUT_MS = 600_000
+export const READY_TIMEOUT_MS = 30_000
 const DIAGNOSTICS_TIMEOUT_MS = 10_000
 const LOG_TAIL_LINES = "50"
 const USER = "paratix"
-const KEY_DIR = "/etc/ssh/ssh-native-it"
-const AUTHORIZED_KEYS = `/home/${USER}/.ssh/authorized_keys`
+export const KEY_DIR = "/etc/ssh/ssh-native-it"
+export const AUTHORIZED_KEYS = `/home/${USER}/.ssh/authorized_keys`
 
 /**
  * @typedef {object} Resources
@@ -43,9 +43,34 @@ const AUTHORIZED_KEYS = `/home/${USER}/.ssh/authorized_keys`
  *   cleanup with the runner before the resource it removes is created
  */
 
-/** Swallows a settled step's outcome; the guard only waits for it. */
-function ignore() {
+/** Swallows a settled promise's outcome. */
+export function ignore() {
   // Nothing to do.
+}
+
+/**
+ * @param id the random identifier of this test run
+ * @returns the `--label` arguments every image and container of a run gets,
+ *   so a run's leftovers can be found with `docker ps -a --filter label=…`
+ */
+export function runLabels(id) {
+  return [`${LABEL_PREFIX}.managed=true`, `${LABEL_PREFIX}.id=${id}`].flatMap((label) => [
+    "--label",
+    label,
+  ])
+}
+
+/**
+ * Copies files into a created container, one `docker cp` at a time.
+ *
+ * @param name container name
+ * @param copies `[source, destination]` pairs
+ */
+export async function copyFiles(name, copies) {
+  for (const [source, destination] of copies) {
+    // eslint-disable-next-line no-await-in-loop -- one docker cp at a time
+    await runTool("docker", ["cp", source, `${name}:${destination}`])
+  }
 }
 
 /**
@@ -56,7 +81,7 @@ function ignore() {
  *
  * @returns `run()` and `halt()`
  */
-function stepGuard() {
+export function stepGuard() {
   const controller = new AbortController()
   /** @type {Promise<unknown>} */
   let pending = Promise.resolve()
@@ -85,7 +110,7 @@ function stepGuard() {
  * @param port container port
  * @returns the published 127.0.0.1 port
  */
-async function publishedPort(name, port) {
+export async function publishedPort(name, port) {
   const output = await runTool("docker", ["port", name, `${port}/tcp`])
   const match = /:(?<port>\d+)\s*$/mv.exec(output.trim().split("\n")[0])
   if (!match?.groups) throw new Error(`unexpected docker port output: ${output}`)
@@ -154,10 +179,7 @@ async function copyKeys(name, fixtures) {
     [fixtures.authorizedPrincipals, `${KEY_DIR}/authorized_principals`],
     [fixtures.authorizedKeys, AUTHORIZED_KEYS],
   ]
-  for (const [source, destination] of copies) {
-    // eslint-disable-next-line no-await-in-loop -- one docker cp at a time
-    await runTool("docker", ["cp", source, `${name}:${destination}`])
-  }
+  await copyFiles(name, copies)
 }
 
 /**
@@ -188,7 +210,7 @@ function dockerOutput(args) {
  * @param name the container to inspect
  * @returns diagnostic text, never throws
  */
-async function containerDiagnostics(name) {
+export async function containerDiagnostics(name) {
   const [state, logs] = await Promise.all([
     dockerOutput(["inspect", "-f", "{{.State.Status}}, exit code {{.State.ExitCode}}", name]),
     dockerOutput(["logs", "--tail", LOG_TAIL_LINES, name]),
@@ -240,10 +262,7 @@ function newResources() {
   const id = randomUUID()
   /** @type {Resources} */
   const resources = {
-    labels: [`${LABEL_PREFIX}.managed=true`, `${LABEL_PREFIX}.id=${id}`].flatMap((label) => [
-      "--label",
-      label,
-    ]),
+    labels: runLabels(id),
     name: `paratix-ssh-native-it-${id}`,
     tag: `paratix-ssh-native-it-sshd:${id}`,
   }

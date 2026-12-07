@@ -22,8 +22,24 @@ bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 napi = { version = "3.15.0", default-features = false, features = ["napi8", "async", "tokio_rt"] }
 napi-derive = "3.6.13"
-russh = { version = "0.65.1", default-features = false, features = ["rsa"] }
-russh-sftp = "3.0.1"
+# Algorithm features are chosen so the client offer on the wire stays the one
+# of russh 0.65.1 plus hybrid SNTRUP key exchange; the KEXINIT capture in
+# test/host-certificate-offer.test.mjs pins every name-list. Left out on
+# purpose: CBC and 3DES ciphers, SHA-1 key exchange and MACs (`hash-sha1`),
+# NIST ECDH (`kex-ecdh`) and hybrid ML-KEM/NIST (`kex-mlkem-nistp`) key
+# exchange, ML-DSA and DSA keys, and zlib
+# compression (`flate2`). `ssh-rsa` host keys still verify through `key-rsa`.
+russh = { version = "0.66.1", default-features = false, features = [
+  "cipher-aes-ctr",
+  "cipher-aes-gcm",
+  "kex-dh",
+  "kex-mlkem",
+  "kex-sntrup",
+  "key-ecdsa",
+  "key-encryption",
+  "key-rsa",
+] }
+russh-sftp = "4.0.0"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 zeroize = "1"
 

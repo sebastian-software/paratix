@@ -427,7 +427,6 @@ describe.skipIf(!dockerAvailable)(
     it.each([
       { reason: "certificate-not-yet-valid", validity: "+1d:+2d" },
       { critical: true, reason: "certificate-critical-options" },
-      { reason: "certificate-type-invalid", userCertificate: true },
     ])(
       "native connect cannot accept $reason even when the JS verifier returns true",
       async ({ reason, ...parameters }) => {
@@ -455,6 +454,32 @@ describe.skipIf(!dockerAvailable)(
         expect(calls).toBe(1)
       }
     )
+
+    it("native connect rejects a user certificate as host key before the JS verifier runs", async () => {
+      // russh 0.66 refuses a non-host certificate during the key exchange
+      // (`Error::UnknownKey`), so the verifier is never consulted and the
+      // error carries no certificate-validation detail.
+      await configure({ userCertificate: true })
+      const native = await loadNativeBinding()
+      let calls = 0
+      const rejection = native.connect(
+        {
+          host: fixture().host,
+          hostCertificates: true,
+          port: fixture().ed25519Port,
+          privateKey: await readFile(fixture().clientPrivateKeyPath),
+          readyTimeoutMs: 5000,
+          user: "paratix",
+        },
+        () => {
+          calls += 1
+          return true
+        }
+      )
+      await expect(rejection).rejects.toMatchObject({ code: "HOST_KEY_REJECTED" })
+      await expect(rejection).rejects.not.toHaveProperty("detail", "certificate-type-invalid")
+      expect(calls).toBe(0)
+    })
 
     it("rejects an empty host principal list at the controller after native verification", async () => {
       await configure({ emptyPrincipals: true })

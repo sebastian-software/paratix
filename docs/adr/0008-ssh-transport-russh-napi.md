@@ -3,7 +3,8 @@
 ## Status
 
 Accepted, amended 2026-10-29 (see "Amendment (2026-10-29, #255)") and 2026-11-03 for controller
-host-certificate trust (#258; see "Host Keys and Host Certificates"). All 15 hard proofs of the spike passed in both proof runs, the prebuild matrix built all
+host-certificate trust (#258; see "Host Keys and Host Certificates") and 2026-12-06 for russh 0.66.1,
+hybrid SNTRUP key exchange and russh-sftp 4 (#305; see "Amendment (2026-12-06, #305)"). All 15 hard proofs of the spike passed in both proof runs, the prebuild matrix built all
 six targets within the glibc and macOS limits, and the smoke test passed on every target. One soft
 cell (ed25519 PKCS#8 through the agent) could not be tested because OpenSSH's `ssh-add` refuses
 that format; it is documented as an OpenSSH limitation below. The spike also found gaps that work
@@ -35,7 +36,7 @@ password/keyboard-interactive login, opt-in agent forwarding, a host verifier ba
 cleanup, and a host-key scan without login. It does not use keepalive, custom algorithm lists,
 port forwarding, `shell` or exec environment variables.
 
-The Rust crate `russh` (warp-tech/russh, 0.65.1) supports user certificates from file and agent,
+The Rust crate `russh` (warp-tech/russh, 0.65.1 at planning time) supports user certificates from file and agent,
 host-certificate negotiation, exec, keyboard-interactive and, through `russh-sftp`, SFTP. Several
 points were unverified at planning time (agent forwarding, `russh-sftp` mode and backpressure,
 certificate identities from the agent, interop with `ssh2`'s `Server`, key formats, cross-builds).
@@ -43,7 +44,8 @@ A throwaway spike had to settle them before work package B starts.
 
 ## Decision
 
-Replace `ssh2` with an own, thin napi-rs binding over `russh` 0.65 and `russh-sftp` 3.
+Replace `ssh2` with an own, thin napi-rs binding over `russh` and `russh-sftp` (0.65 and 3 at the decision, 0.66.1 and 4.0.0 since the
+2026-12-06 amendment).
 
 - **Package:** `packages/ssh-native`, published as `@paratix/ssh-native`, versioned together with
   `paratix` and `create-paratix`. Prebuilt binaries ship as `@paratix/ssh-native-<triple>` through
@@ -366,8 +368,8 @@ Validation is split across the native and controller boundaries:
 - **Rust** validates the CA signature, type `host`, exact native-integer validity interval
   `valid_after <= now < valid_before` and absence of critical options. It uses the
   `russh::keys` re-export, with no separate `ssh-key` dependency. This is necessary because the
-  pinned russh does not verify the CA itself (`russh-0.65.1/src/client/kex.rs:315-332`) and a
-  certificate replaces its raw-key callback (`client/mod.rs:2060-2073`). Numeric validity fields
+  pinned russh does not verify the CA itself (`russh-0.66.1/src/client/kex.rs:320-329`) and a
+  certificate replaces its raw-key callback (`client/mod.rs:2087-2101`). Numeric validity fields
   exposed to JavaScript are informational; the native decision owns integer time checks.
 - **TypeScript** requires consistent structured certificate metadata, a matching trusted CA,
   a matching nonempty principal list, no applicable revocation and all configured pins.
@@ -434,18 +436,21 @@ and with it sudo stdin, is still a plain `Vec` (see limitations).
 Limits inside russh and ssh-key:
 
 - `decode_secret_key` keeps non-zeroized copies: a base64 `String` and a DER `Vec`
-  (`russh-0.65.1/src/keys/format/mod.rs:51,97`).
+  (`russh-0.66.1/src/keys/format/mod.rs:68,110`).
 - The parsed key lives in an `Arc<PrivateKey>` inside `auth_method`; ssh-key zeroizes it on drop.
 - Password copies are zeroized (`auth.rs:307-313`, `CryptoVec`).
 - Keyboard-interactive answers (`Msg::AuthInfoResponse`, `Vec<String>`) are not zeroized.
 - V8 strings cannot be wiped at all, so passwords travel as Buffers, never as strings.
 
-## Advisory Exception: RUSTSEC-2023-0071
+## Advisory Exception: RUSTSEC-2023-0071 (resolved 2026-12-06)
 
-RUSTSEC-2023-0071 (Marvin attack on the `rsa` crate, no fix available) is pulled in as
-`rsa 0.10.0-rc.18` through the `rsa` feature of russh. `deny.toml` carries a justified exception:
-the client only signs and never performs RSA decryption. The exception is re-reviewed on every
-russh update.
+The decision of 2026-10-29 carried a justified `deny.toml` exception for RUSTSEC-2023-0071 (Marvin
+attack on the `rsa` crate, no fixed release at the time): `rsa 0.10.0-rc.18` came in through the
+`rsa` feature of russh, and the client only signs and never performs RSA decryption. That
+exception no longer applies. With russh 0.66.1 the lock file holds `rsa 0.10.0`, which is patched,
+and the ignore is removed from `deny.toml`. A second advisory, RUSTSEC-2026-0543 on `chrono`, was
+never ignored either: `russh-sftp` 4.0.0 replaces `chrono` with `jiff`, so the crate is gone from
+the dependency tree. No advisory ignores remain (`ignore = []`).
 
 Advisories run in a separate, scheduled, non-blocking job that reports new findings. Licenses,
 bans and sources stay blocking.
@@ -483,7 +488,7 @@ bans and sources stay blocking.
 - **zeroize gaps:** exec stdin (and therefore sudo stdin) is a plain `Vec` in the spike, and
   keyboard-interactive answers are not zeroized.
 - **SFTP status on write is lost:** russh-sftp flattens WRITE and CLOSE status replies into
-  `io::Error::other` (`russh-sftp-3.0.1 file.rs:227`), so the numeric SFTP status does not reach
+  `io::Error::other` (`russh-sftp-4.0.0 src/client/fs/file.rs:236`, `check_write_result`), so the numeric SFTP status does not reach
   `SFTP_STATUS` on writes. OPEN and setstat keep it.
 - **SFTP pipelining:** russh-sftp keeps up to 16 writes of up to 32 KiB in flight (H4 measured 16
   outstanding writes).
@@ -555,7 +560,7 @@ settled.
   affected channel. That exit reports `code: null` with `disconnected: true`, never exit 0. The
   exit comes exactly once and after all stdout and stderr data, because it travels through the same
   threadsafe-function queue as the data. Signals are raw names (`TERM`); the C2 adapter adds `SIG`.
-  Exec `close()`: russh 0.65 forgets a channel as soon as the client closes it, so the server's
+  Exec `close()`: russh (0.65, unchanged in 0.66.1) forgets a channel as soon as the client closes it, so the server's
   `CHANNEL_CLOSE` never reaches the reader. The reader therefore sends `CHANNEL_CLOSE` itself,
   forwards the messages already queued and then reports the exit once, with `disconnected: false`
   and the exit status if one arrived (otherwise `code: null`). russh keeps the channel's sender in
@@ -595,6 +600,64 @@ settled.
     controls it.
   - It runs with `always` only in the `check` job of `ci.yml`. `integration-check.yml` and
     `publish.yml` set `skip` and only build.
+
+## Amendment (2026-12-06, #305)
+
+Issue sebastian-software/paratix#305 raises the transport to `russh` 0.66.1 and `russh-sftp` 4.0.0.
+The spike tables and the 2026-10-29 amendment above stay unchanged as historical findings (the
+spike ran `russh` 0.65.0 and `russh-sftp` 3.0.1); this section records what changed.
+
+- **Hybrid key exchange:** the client now also negotiates `sntrup761x25519-sha512` and
+  `sntrup761x25519-sha512@openssh.com`. `mlkem768x25519-sha256` was already offered first and stays
+  preferred, so a server with ML-KEM keeps using it. The SNTRUP names help servers that lack
+  ML-KEM, such as OpenSSH 9.6p1 (Ubuntu 24.04), which knows only the `@openssh.com` SNTRUP name.
+  Nothing is configurable: the binding offers a fixed list and the user guide only states that the
+  hybrid exchange is negotiated automatically.
+- **Explicit russh features:** `Cargo.toml` selects `cipher-aes-ctr`, `cipher-aes-gcm`, `kex-dh`,
+  `kex-mlkem`, `kex-sntrup`, `key-ecdsa`, `key-encryption` and `key-rsa` with default features off.
+  Apart from the two SNTRUP names the client offer is byte-identical to the one of 0.65.1; the
+  KEXINIT capture in `test/host-certificate-offer.test.mjs` pins all ten name-lists. Not enabled:
+  CBC and 3DES ciphers, SHA-1 key exchange and MACs, NIST ECDH, ML-DSA and DSA keys, and zlib
+  compression.
+- **Security-path comparison 0.65.1 to 0.66.1:**
+  - The `Handler` trait is unchanged (27 methods).
+  - russh still does not verify the host CA (`client/kex.rs:320-329`); the Rust validation of the
+    native binding stays necessary. A host certificate still replaces the raw-key callback
+    (`client/mod.rs:2087-2101`).
+  - The rekey gap is unchanged: `check_server_key` runs only on the initial key exchange
+    (`client/mod.rs:2063-2085`; the rekey limit stays 1 GiB, `lib_inner.rs:289-290`). #260 remains
+    open.
+  - New tightenings in russh: a certificate that is not a host certificate gives `UnknownKey`,
+    which the binding reports as `HOST_KEY_REJECTED` without a `detail` and before the JS verifier
+    runs (0.65.1 called the verifier with `certificate-type-invalid`; the host-certificate
+    integration test pins the new behavior); the host-key and
+    signature algorithms must match the negotiated one (`WrongServerSig` otherwise); an unsolicited
+    `USERAUTH_FAILURE` gives `Inconsistent`; `CHANNEL_OPEN_*` replies are accepted only for pending
+    requests.
+  - `decode_secret_key` still keeps non-zeroized copies (`keys/format/mod.rs:68,110`); the
+    zeroize limits above are unchanged.
+- **sntrup-kem review (0.1.0-rc.0):** licensed `MIT OR Apache-2.0` (inside the allowlist), from the
+  RustCrypto/KEMs repository, built with its `force-scalar` backend and checked against two IETF
+  known-answer tests. Its constant-time claim is unaudited and the crate is a release candidate;
+  both are noted risks of the hybrid exchange, which keeps X25519 next to SNTRUP. A
+  ciphertext of the wrong length gives `Error::Kex`, a wrong ciphertext content is rejected
+  implicitly and surfaces as `WrongServerSig`; the binding reports both as `PROTOCOL`. No
+  input-dependent panic path was found.
+- **russh-sftp 4.0.0:** replaces `chrono` with `jiff` and takes the SFTP handle as the `SftpHandle`
+  type instead of `&str`. The binding's behavior is unchanged; the WRITE and CLOSE status
+  flattening and the 16 x 32 KiB pipelining described above hold (`file.rs:236`).
+- **Advisories:** see "Advisory Exception". No ignore remains.
+- **KEX integration profiles:** the Docker integration suite starts one sshd container per KEX
+  profile (`test/integration/kex-fixture`, `kex.test.mjs`), each preferring the algorithm the
+  client likes less so that the client's order decides: `sntrup-openssh` on Ubuntu 24.04
+  (exactly OpenSSH 9.6p1, expects `sntrup761x25519-sha512@openssh.com`), and `sntrup-rfc`
+  (`sntrup761x25519-sha512`), `hybrid-all` (`mlkem768x25519-sha256`) and `classical`
+  (`curve25519-sha256`) on Debian trixie (OpenSSH 9.9 or newer). Each profile checks the banner
+  version, a connection with the pinned host key, public-key login, exec and an SFTP round trip,
+  and reads the negotiated algorithm from the sshd log. The tests require the `kex` target: with
+  `CI=true` in Docker mode they fail when the KEX profiles are missing or incomplete, otherwise
+  they skip. The local-sshd mode always skips them. The suite
+  could not run in the implementation environment (no Docker daemon); the pull-request CI runs it.
 
 ## Source
 

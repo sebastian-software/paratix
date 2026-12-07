@@ -1,8 +1,8 @@
 # @paratix/ssh-native
 
 Native SSH transport for [Paratix](https://github.com/sebastian-software/paratix): a thin
-[napi-rs](https://napi.rs) binding over [russh](https://github.com/warp-tech/russh) 0.65 and
-russh-sftp 3. The design and the spike that validated it are recorded in
+[napi-rs](https://napi.rs) binding over [russh](https://github.com/warp-tech/russh) 0.66 and
+russh-sftp 4. The design and the spike that validated it are recorded in
 [ADR 0008](../../docs/adr/0008-ssh-transport-russh-napi.md).
 
 ## Status
@@ -47,6 +47,13 @@ pnpm --filter @paratix/ssh-native test:smoke              # smoke test of the lo
 The integration suite (`test/integration`) runs the hard proofs H1–H6 of ADR 0008 against a real
 OpenSSH server. Keys, CA and certificates are generated per run. Without Docker the sshd tests
 are skipped locally; with `CI=true` they fail instead.
+
+In Docker mode the suite also starts the key exchange (KEX) profiles of `test/integration/kex-fixture`,
+one sshd container each: Ubuntu 24.04 with OpenSSH 9.6p1 (`sntrup761x25519-sha512@openssh.com`)
+and Debian trixie with OpenSSH 9.9 or newer (`sntrup761x25519-sha512`, `mlkem768x25519-sha256`
+and `curve25519-sha256`). `kex.test.mjs` checks the negotiated algorithm in the sshd log. These
+tests need Docker (two extra images are built per run); the local-sshd mode skips them, and with
+`CI=true` they fail if the profiles cannot start.
 
 The root `pnpm build` builds the binding as well. `pnpm build` also regenerates `index.d.ts` from
 `dts-header.txt` (the declarations of the JS wrapper) and the Rust `#[napi(object)]` structs; the

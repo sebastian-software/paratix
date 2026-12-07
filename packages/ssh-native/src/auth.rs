@@ -333,9 +333,11 @@ mod tests {
     #[test]
     fn rejects_an_openssh_dsa_key_as_unsupported() -> Result<(), KeyError> {
         // Arbitrary positive components: decoding does not check the DSA math.
-        let mpint = |byte: u8| Mpint::from_positive_bytes(&[byte; 20]);
-        let public = DsaPublicKey::new(mpint(0x11), mpint(0x22), mpint(0x33), mpint(0x44))?;
-        let private = DsaPrivateKey::new(mpint(0x55))?;
+        // `from_bytes` takes an unsigned big-endian magnitude, so any leading
+        // byte yields a positive mpint.
+        let mpint = |byte: u8| Mpint::from_bytes(&[byte; 20]);
+        let public = DsaPublicKey::new(mpint(0x11)?, mpint(0x22)?, mpint(0x33)?, mpint(0x44)?)?;
+        let private = DsaPrivateKey::new(mpint(0x55)?)?;
         let text = openssh_text(KeypairData::Dsa(DsaKeypair::new(public, private)?))?;
         assert!(text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
 

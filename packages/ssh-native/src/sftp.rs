@@ -27,7 +27,7 @@ use napi_derive::napi;
 use russh::client::Handle;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{Config, RawSftpSession};
-use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, SftpHandle, StatusCode};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::{from_sftp, BindingError, BindingResult, Code};
@@ -142,8 +142,8 @@ async fn open_writer(
         .map_err(|e| sftp_err(&e))?
         .handle;
     if mode.is_some() {
-        if let Err(err) = raw.fsetstat(handle.as_str(), attrs_with_mode(mode)).await {
-            let _ = raw.close(handle.as_str()).await;
+        if let Err(err) = raw.fsetstat(&handle, attrs_with_mode(mode)).await {
+            let _ = raw.close(&handle).await;
             return Err(sftp_err(&err));
         }
     }
@@ -161,7 +161,7 @@ async fn open_writer(
         };
         let result = match write_all(&raw, &handle, &mut rx).await {
             Ok(total) => raw
-                .close(handle.as_str())
+                .close(&handle)
                 .await
                 .map(|_| total)
                 .map_err(|e| sftp_err(&e)),
@@ -170,7 +170,7 @@ async fn open_writer(
                 // or later JS `write()` reports it instead of DISCONNECTED.
                 store(&err);
                 rx.close();
-                let _ = raw.close(handle.as_str()).await;
+                let _ = raw.close(&handle).await;
                 Err(err)
             }
         };
@@ -191,7 +191,7 @@ async fn open_writer(
 /// Pipelines WRITE requests until the queue closes; returns the byte count.
 async fn write_all(
     raw: &RawSftpSession,
-    handle: &str,
+    handle: &SftpHandle,
     rx: &mut mpsc::Receiver<Vec<u8>>,
 ) -> BindingResult<f64> {
     let mut offset: u64 = 0;
@@ -287,7 +287,7 @@ async fn open_reader(raw: Arc<RawSftpSession>, path: String) -> BindingResult<Sf
     let (tx, rx) = mpsc::channel::<ReadItem>(QUEUE_CHUNKS);
     tokio::spawn(async move {
         read_all(&raw, &handle, &tx).await;
-        let _ = raw.close(handle.as_str()).await;
+        let _ = raw.close(&handle).await;
     });
     Ok(SftpReader {
         rx: Arc::new(tokio::sync::Mutex::new(Some(rx))),
@@ -313,7 +313,7 @@ fn read_reply(result: Result<russh_sftp::protocol::Data, SftpError>) -> BindingR
 
 /// Pipelines READ requests and forwards the data in order. Stops at EOF, on
 /// the first error, or when JS dropped the reader.
-async fn read_all(raw: &RawSftpSession, handle: &str, tx: &mpsc::Sender<ReadItem>) {
+async fn read_all(raw: &RawSftpSession, handle: &SftpHandle, tx: &mpsc::Sender<ReadItem>) {
     let mut next_offset: u64 = 0;
     let mut in_flight = FuturesOrdered::new();
     loop {
