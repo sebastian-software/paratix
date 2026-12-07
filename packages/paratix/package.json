@@ -34,7 +34,7 @@
     "@types/ssh2": "^1.15.6",
     "@vitest/coverage-v8": "5.1.2",
     "ssh2": "^1.16.0",
-    "tsup": "^8.4.0",
+    "tsup": "^9.0.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vitest": "5.1.2"
   },
