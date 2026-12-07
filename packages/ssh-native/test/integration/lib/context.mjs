@@ -5,6 +5,7 @@ import assert from "node:assert/strict"
 import { appendFileSync, readFileSync } from "node:fs"
 import { it } from "node:test"
 
+import { KEX_PROFILES } from "./kex-target.mjs"
 import { DESCRIPTOR_ENV, HARD_PROOFS, isCi, RESULTS_ENV } from "./proofs.mjs"
 import { missingTools } from "./tools.mjs"
 
@@ -17,6 +18,7 @@ import { missingTools } from "./tools.mjs"
  * @property {{ main: number, userCa: number, rsaCa: number, password: number | null, keyboardInteractive: number | null }} ports profile ports
  * @property {{ pam: boolean, tmpfs: boolean }} features what the target offers
  * @property {string} [container] Docker container name
+ * @property {import("./kex-target.mjs").KexTarget} [kex] KEX profiles (Docker only)
  */
 
 /**
@@ -46,8 +48,29 @@ function loadDescriptor() {
 export const descriptor = loadDescriptor()
 
 /**
- * @typedef {"sshd" | "agent" | "pam" | "tmpfs" | "dev-full" | "non-root"} Requirement
+ * @typedef {"sshd" | "agent" | "pam" | "tmpfs" | "dev-full" | "non-root" | "kex"} Requirement
  */
+
+/**
+ * @returns why the KEX profiles cannot run, or `null` once every profile of
+ *   KEX_PROFILES is running and fully described
+ */
+function kexUnavailable() {
+  if (descriptor.kind !== "docker") {
+    return "needs the KEX profiles (one sshd container per profile): Docker target only"
+  }
+  if (descriptor.unavailable) return descriptor.unavailable
+  const kex = descriptor.target?.kex
+  if (!kex) return "the Docker target started without KEX profiles"
+  if (kex.unavailable) return kex.unavailable
+  const incomplete = KEX_PROFILES.filter(({ name }) => {
+    const instance = kex.profiles[name]
+    return !instance?.container || !instance.port || !instance.banner || !instance.expected
+  }).map(({ name }) => name)
+  return incomplete.length === 0
+    ? null
+    : `the KEX target lacks or incompletely describes: ${incomplete.join(", ")}`
+}
 
 /** @type {Record<Requirement, () => string | null>} */
 const REQUIREMENTS = {
@@ -56,6 +79,7 @@ const REQUIREMENTS = {
     descriptor.kind === "docker" || process.platform === "linux"
       ? null
       : "needs /dev/full on the sshd host (Linux)",
+  kex: kexUnavailable,
   "non-root": () =>
     descriptor.kind === "local" && process.getuid?.() === 0
       ? "the local sshd runs as root, which ignores file permissions"
@@ -69,15 +93,34 @@ const REQUIREMENTS = {
 }
 
 /**
+ * Requirements whose unmet state fails a `check()` test with CI=true instead
+ * of skipping it, and in which mode. `kex`: in Docker mode the KEX profiles
+ * must run; the local mode (also the CI job `local-proofs`) skips them.
+ *
+ * @type {Partial<Record<Requirement, () => boolean>>}
+ */
+const STRICT_IN_CI = {
+  kex: () => descriptor.kind === "docker",
+}
+
+/**
+ * @param needs requirements of a test
+ * @returns the first unmet requirement and its reason, or `null`
+ */
+function firstUnmet(needs) {
+  for (const need of needs) {
+    const reason = REQUIREMENTS[need]()
+    if (reason) return { need, reason }
+  }
+  return null
+}
+
+/**
  * @param needs requirements of a test
  * @returns the first unmet requirement's reason, or `null`
  */
 function unmet(needs) {
-  for (const need of needs) {
-    const reason = REQUIREMENTS[need]()
-    if (reason) return reason
-  }
-  return null
+  return firstUnmet(needs)?.reason ?? null
 }
 
 /**
@@ -86,7 +129,8 @@ function unmet(needs) {
  */
 
 /**
- * A test that is skipped with a reason when a requirement is unmet.
+ * A test that is skipped with a reason when a requirement is unmet. With
+ * CI=true a requirement marked in STRICT_IN_CI fails the test instead.
  *
  * @param name test name
  * @param fn the test
@@ -95,9 +139,12 @@ function unmet(needs) {
 export function check(name, fn, options = {}) {
   const { needs = ["sshd"] } = options
   it(name, async (context) => {
-    const reason = unmet(needs)
-    if (reason) {
-      context.skip(reason)
+    const missing = firstUnmet(needs)
+    if (missing && isCi() && STRICT_IN_CI[missing.need]?.()) {
+      assert.fail(`requirement ${missing.need} cannot be skipped with CI=true: ${missing.reason}`)
+    }
+    if (missing) {
+      context.skip(missing.reason)
       return
     }
     await fn(context)

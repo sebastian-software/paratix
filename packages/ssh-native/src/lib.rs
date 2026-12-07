@@ -1,5 +1,5 @@
-//! `@paratix/ssh-native`: a thin napi-rs binding over russh 0.65 and
-//! russh-sftp 3, consumed by Paratix through the JS wrapper in `index.js`.
+//! `@paratix/ssh-native`: a thin napi-rs binding over russh 0.66 and
+//! russh-sftp 4, consumed by Paratix through the JS wrapper in `index.js`.
 //!
 //! Every raw export here is hidden from `index.d.ts` (`skip_typescript`);
 //! the wrapper reshapes them into the public API declared in

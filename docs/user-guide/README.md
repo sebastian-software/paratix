@@ -16,6 +16,11 @@ Keep optional dependencies enabled when installing: they supply the binary for y
 
 Private key files must be unencrypted text in a supported PEM or OpenSSH format. DSA keys, hardware-backed `sk-*` key files, binary key formats, and encrypted files are unsupported. For supported algorithms and agent use, see the [native binding's key requirements](../../packages/ssh-native/README.md#authentication-and-key-formats). For recovery, see [native SSH loading failures](./troubleshooting.md#the-native-ssh-binding-cannot-be-loaded).
 
+Key exchange needs no configuration. Paratix negotiates a hybrid post-quantum exchange automatically
+when the server offers one, preferring ML-KEM (`mlkem768x25519-sha256`) and also supporting SNTRUP
+(`sntrup761x25519-sha512` and its `@openssh.com` name). For example, OpenSSH 9.6p1 on Ubuntu 24.04
+now uses SNTRUP; servers without a hybrid exchange keep using classical key exchange.
+
 ## Authenticate with a user certificate
 
 For a server that authorizes OpenSSH user certificates, configure the matching unencrypted

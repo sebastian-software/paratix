@@ -18,6 +18,11 @@
 // Without Docker (or without sshd, ssh-keygen, ssh-agent, ssh-add) the tests
 // that need the target are skipped with the reason; with CI=true the run
 // fails instead. With CI=true every hard proof (lib/proofs.mjs) must pass.
+//
+// In Docker mode the runner also starts the KEX profiles (lib/kex-target.mjs,
+// one sshd container per key exchange profile). If they cannot start, the
+// reason is recorded instead of ending the run: the KEX tests then fail with
+// CI=true and are skipped otherwise; the local mode always skips them.
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
@@ -25,6 +30,7 @@ import { tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 
 import { DOCKER_USER, startDockerTarget } from "./lib/docker-target.mjs"
+import { startKexTarget } from "./lib/kex-target.mjs"
 import { generateFixtures } from "./lib/keys.mjs"
 import { LOCAL_SSHD, startLocalTarget } from "./lib/local-target.mjs"
 import { DESCRIPTOR_ENV, HARD_PROOFS, isCi, RESULTS_ENV } from "./lib/proofs.mjs"
@@ -113,11 +119,35 @@ async function startTarget(kind, run) {
     run.cleanups.push(cleanup)
   }
   throwIfInterrupted(run)
-  const target =
-    kind === "docker"
-      ? await startDockerTarget(fixtures, { defer })
-      : await startLocalTarget(fixtures, { defer, runDir: run.dir })
-  return { fixtures, target }
+  if (kind === "local") {
+    return { fixtures, target: await startLocalTarget(fixtures, { defer, runDir: run.dir }) }
+  }
+  const target = await startDockerTarget(fixtures, { defer })
+  throwIfInterrupted(run)
+  return { fixtures, target: { ...target, kex: await startKex(fixtures, defer, run) } }
+}
+
+/**
+ * Starts the KEX profiles (Docker mode only). A failed start does not end
+ * the run: it is recorded as the reason the KEX target is unavailable, the
+ * `kex` requirement then fails the KEX tests with CI=true and skips them
+ * otherwise, and every other test still runs. Its resources are removed by
+ * the teardown like the main target's.
+ *
+ * @param fixtures the generated fixtures
+ * @param defer registers a cleanup with the runner
+ * @param run knows whether a SIGINT/SIGTERM arrived
+ * @returns the running profiles, or the reason they are unavailable
+ */
+async function startKex(fixtures, defer, run) {
+  try {
+    return await startKexTarget(fixtures, { defer })
+  } catch (error) {
+    if (run.interrupted()) throw error
+    const reason = `the KEX target did not start: ${error instanceof Error ? error.message : error}`
+    console.log(`ssh-native integration: ${reason}`)
+    return { profiles: {}, unavailable: reason }
+  }
 }
 
 /**

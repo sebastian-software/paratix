@@ -1,6 +1,6 @@
 # Hybriden SNTRUP-Schlüsselaustausch im nativen SSH-Transport unterstützen
 
-**Planungsstatus:** Nicht umgesetzt
+**Planungsstatus:** Umgesetzt
 **Quelle:** effective-flow plan
 **Empfohlener Workflow:** Feature (`effective-flow build`)
 **Issue:** #305
@@ -496,3 +496,93 @@ Sammelrunde.
 ## Offene Punkte
 
 - Keine offenen Punkte.
+
+## Workflow-Abschluss
+
+**Datum:** 2026-12-06
+**Workflow:** `effective-flow build` (Quality), umgesetzt auf dem Plan-PR #306
+
+### Umsetzung
+
+- **Anforderung:** Der native Transport bietet die hybriden SNTRUP-Verfahren
+  `sntrup761x25519-sha512` und `sntrup761x25519-sha512@openssh.com` an. ML-KEM
+  (`mlkem768x25519-sha256`) stand bereits unter russh 0.65.1 an erster Stelle.
+- **Architekturentscheidungen:** wie geplant. russh 0.66.1 mit `default-features = false`
+  und den Features `cipher-aes-ctr`, `cipher-aes-gcm`, `kex-dh`, `kex-mlkem`, `kex-sntrup`,
+  `key-ecdsa`, `key-encryption` und `key-rsa`. Damit sendet der Client byte-genau das
+  Angebot von 0.65.1, ergänzt nur um die beiden SNTRUP-Namen nach ML-KEM. Die KEX-Fälle
+  stehen hinter der neuen Anforderung `kex` in `lib/context.mjs`: Mit `CI=true` im
+  Docker-Modus schlagen sie fehl, sonst werden sie übersprungen. Harte Nachweise sind sie
+  nicht.
+- **Betroffene Dateien:** `packages/ssh-native/Cargo.toml`, `Cargo.lock`, `deny.toml`,
+  `src/auth.rs`, `src/sftp.rs`, `src/lib.rs`, `test/host-certificate-offer.test.mjs`,
+  `test/kex-harness.test.mjs`, `test/children/kex-requirement-child.mjs`,
+  `test/integration/{kex.test.mjs,net.test.mjs,run.mjs}`,
+  `test/integration/lib/{context,docker-target,kex-target,net}.mjs`,
+  `test/integration/kex-fixture/**`, ADR 0008, `packages/ssh-native/README.md`,
+  `docs/user-guide/README.md` und `cspell.json`.
+
+### Abweichungen vom Plan
+
+- **russh-sftp 4.0.0 statt einer Advisory-Ausnahme:** russh-sftp 3 zog `chrono` mit
+  RUSTSEC-2026-0543 nach. Auf Entscheidung des Nutzers wurde russh-sftp in diesem PR
+  auf 4.0.0 gehoben (`jiff` statt `chrono`). `src/sftp.rs` nutzt dafür `SftpHandle` statt
+  eines String-Handles.
+- **Keine Advisory-Ausnahmen mehr:** Auch RUSTSEC-2023-0071 entfällt, weil `rsa` 0.10.0
+  die Korrektur enthält. `deny.toml` hat `ignore = []`, und ADR 0008 markiert die
+  Advisory-Ausnahme als erledigt.
+- **`probeBanner` bleibt boolesch:** Das neue `readBanner()` liefert das Banner, und
+  `waitForBanner(s)` geben die Banner zurück. Bestehende Aufrufer bleiben unverändert.
+- **Log-Auswertung als reine Funktion:** `parseKexAlgorithms()` liegt in
+  `lib/kex-target.mjs` und hat eigene Unit-Tests.
+- **Docker-Suiten nicht lokal gelaufen:** Die Umsetzungsumgebung hat keinen
+  Docker-Daemon. `pnpm --filter @paratix/ssh-native test:integration` im Docker-Modus
+  (einschließlich der vier KEX-Fälle und der harten Nachweise gegen echtes sshd) und
+  `pnpm --filter paratix test:integration` laufen erst in der PR-CI (`docker-integration`,
+  `Integration Check`).
+
+### Testergebnisse
+
+Alle Läufe über die Projekt-Runner-Umgebung:
+
+- `PARATIX_RUST_CHECK=always pnpm agent:check`: grün (fmt, clippy `-D warnings`,
+  `cargo test` 24/24, `cargo deny check licenses bans sources`, Lint, Format, Build und
+  Tests).
+- `pnpm typecheck`: grün.
+- `cargo check --no-default-features --features ring`: grün.
+- `cargo deny --locked --offline check advisories` gegen einen Snapshot der
+  Advisory-Datenbank vom 2026-12-06: `advisories ok`.
+- ssh-native-Tests: 118/118, darunter der KEXINIT-Angebotstest (5/5, alle zehn
+  Namenslisten sowie `first_kex_packet_follows` und das reservierte Feld) und die
+  KEX-Harness-Tests. `test/integration/net.test.mjs`: 12/12.
+- paratix-Unit-Tests: 6701 bestanden, 28 übersprungen. In-Process-Nachweis H4: grün.
+- Docker-Integrationssuiten: nicht lokal ausgeführt (siehe Abweichungen).
+
+### Ausstehende Kriterien nach dem Merge
+
+- [ ] Nach dem Merge (Release-Verantwortlicher): Der nächste Release veröffentlicht
+      alle sechs nativen Plattformpakete mit russh 0.66.1. Der Publish-Lauf setzt `sha256`
+      erst nach bestandenen Smoke-Tests für alle sechs Ziele. — ausstehend
+
+Ebenfalls offen bis zur PR-CI: die Kriterien zu
+`pnpm --filter @paratix/ssh-native test:integration` mit `CI=true` (vier KEX-Fälle und
+harte Nachweise) und zu den grünen Läufen von `ssh-native.yml` und `Integration Check`
+auf dem Umsetzungs-PR.
+
+## Review-Befunde
+
+**Datum:** 2026-12-06
+**Reviewer:** Rust-Reviewer, Node.js-Reviewer
+
+### Zusammenfassung
+
+| Status                  | Anzahl |
+| ----------------------- | -----: |
+| Behoben                 |      6 |
+| Offen / Nicht umgesetzt |      0 |
+
+Die Advisory-Prüfung (Rust-Info F3) wurde offline gegen einen aktuellen Snapshot
+nachgeholt. Der Node-Re-Check bestätigte alle Korrekturen und fand eine falsche
+JSDoc-Aussage, die ebenfalls korrigiert ist. Eine offene Restfrage für die erste CI:
+ob OpenSSH 10.0 (`sshd-auth`) die Zeile `kex: algorithm:` weiterhin in `docker logs`
+schreibt.

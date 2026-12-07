@@ -7,13 +7,7 @@
 all-features = false
 
 [advisories]
-ignore = [
-  # Marvin attack: timing side channel in RSA decryption of the `rsa` crate.
-  # The binding never decrypts with RSA; russh uses `rsa` only to sign and to
-  # verify signatures, and no fixed release exists. Revisit with every russh
-  # update.
-  { id = "RUSTSEC-2023-0071", reason = "rsa is used for signatures only; no RSA decryption, no fixed release" },
-]
+ignore = []
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0"]
