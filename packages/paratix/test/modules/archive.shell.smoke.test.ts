@@ -1279,7 +1279,7 @@ function backstopViolations(
   ])
   expect({ code, stderr }).toStrictEqual({ code: 0, stderr: "" })
   const host = hostStateFromListing(destination, fields, new Map())
-  if (typeof host === "string") throw new Error(`unexpected post-merge listing: ${host}`)
+  if (typeof host === "string") throw new TypeError(`unexpected post-merge listing: ${host}`)
   const { violations } = mergedSymlinkResolutions(host.links, {
     ...archiveContainmentScope(members),
     unreadable: host.unreadable,
@@ -2904,7 +2904,7 @@ function hostLinksOf(destination: string): ReadonlyMap<string, MergedSymlink> {
     encodeSymlinkListingEntry("r", destination),
   ])
   const host = hostStateFromListing(destination, fields, new Map())
-  if (typeof host === "string") throw new Error(`unexpected listing: ${host}`)
+  if (typeof host === "string") throw new TypeError(`unexpected listing: ${host}`)
   return host.links
 }
 

@@ -135,7 +135,7 @@ describe("process-wide state slots (#193)", () => {
             // A foreign object that merely mimics the AsyncLocalStorage API.
           },
           getStore(): undefined {
-            return undefined
+            // Like AsyncLocalStorage outside a run: no active store.
           },
           run<T>(_store: unknown, body: () => T): T {
             return body()
