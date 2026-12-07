@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.27.0](https://github.com/sebastian-software/paratix/compare/ssh-native-v0.26.0...ssh-native-v0.27.0) (2026-12-07)
+
+
+### Features
+
+* **ssh-native:** offer hybrid SNTRUP key exchange ([#306](https://github.com/sebastian-software/paratix/issues/306)) ([005d4dc](https://github.com/sebastian-software/paratix/commit/005d4dcf15d59426c6a26dd9627e104c513254fa))
+
+
+### Bug Fixes
+
+* **deps:** apply pending Renovate dashboard updates and security fixes ([#311](https://github.com/sebastian-software/paratix/issues/311)) ([56984d6](https://github.com/sebastian-software/paratix/commit/56984d64e642594a77f594ad28d70308ead542c7)), closes [#58](https://github.com/sebastian-software/paratix/issues/58)
+
 ## [0.26.0](https://github.com/sebastian-software/paratix/compare/ssh-native-v0.25.0...ssh-native-v0.26.0) (2026-11-11)
 
 
