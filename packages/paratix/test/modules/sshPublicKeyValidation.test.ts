@@ -26,7 +26,7 @@ function encodeOpenSshKey(algorithm: string, fields: Buffer[]): string {
 }
 
 function jwkField(value: unknown): Buffer {
-  if (typeof value !== "string") throw new Error("expected a base64url JWK field")
+  if (typeof value !== "string") throw new TypeError("expected a base64url JWK field")
   return Buffer.from(value, "base64url")
 }
 

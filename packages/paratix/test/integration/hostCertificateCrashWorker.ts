@@ -18,7 +18,7 @@ if (
   typeof hostKey !== "string" ||
   typeof caKey !== "string"
 )
-  throw new Error("Invalid crash fixture input")
+  throw new TypeError("Invalid crash fixture input")
 const connection = new SshConnectionImpl("127.0.0.1", {
   expectedHostPublicKey: hostKey,
   ports: [port],
@@ -28,7 +28,7 @@ const connection = new SshConnectionImpl("127.0.0.1", {
 })
 await connection.connect()
 const checkpoint: unknown = Reflect.get(input, "checkpoint") ?? "between-publishes"
-if (typeof checkpoint !== "string") throw new Error("Invalid crash checkpoint")
+if (typeof checkpoint !== "string") throw new TypeError("Invalid crash checkpoint")
 const beforeEvents = new Map([
   ["before-complete-old", "marker-complete-old"],
   ["before-complete", "marker-complete-new"],

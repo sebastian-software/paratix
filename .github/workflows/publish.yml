@@ -42,7 +42,7 @@ jobs:
       # actions/setup-node@v6
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: "24"
+          node-version: "24.23.0"
           package-manager-cache: false
       - name: Install Rust toolchain
         id: rust
@@ -168,7 +168,7 @@ jobs:
       # actions/setup-node@v6
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: "24"
+          node-version: "24.23.0"
           package-manager-cache: false
       # actions/download-artifact@v4
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -236,7 +236,7 @@ jobs:
       # actions/setup-node@v6
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: "24"
+          node-version: "24.23.0"
           registry-url: "https://registry.npmjs.org/"
           package-manager-cache: false
       - name: Check minimum npm version

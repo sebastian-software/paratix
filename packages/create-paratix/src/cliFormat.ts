@@ -17,7 +17,7 @@ function formatCodePointEscape(character: string): string {
 }
 
 export function escapeCliControlCharacters(value: string): string {
-  return value.replace(TERMINAL_CONTROL_CODEPOINTS, formatCodePointEscape)
+  return value.replaceAll(TERMINAL_CONTROL_CODEPOINTS, formatCodePointEscape)
 }
 
 export function formatCliValue(value: string): string {

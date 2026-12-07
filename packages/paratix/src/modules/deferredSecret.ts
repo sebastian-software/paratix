@@ -64,6 +64,7 @@ export async function withDeferredSecret<T>(
       const value = await resolveCachedSecret(entry.key, async () => {
         const loaded = await entry.request.early?.load()
         const result = loaded ?? (await entry.request.resolve?.())
+        // oxlint-disable-next-line unicorn/prefer-type-error -- internal sentinel for a missing resolver result, replaced by the generic failure below; not a caller type error
         if (typeof result !== "string") throw new Error("Missing secret resolver")
         registerRunScopedSecret(result)
         return result
