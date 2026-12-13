@@ -223,8 +223,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects an invalid expected host fingerprint", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -242,8 +242,8 @@ describe("parseCliArguments", () => {
 
   it("escapes control bytes in invalid expected host fingerprint errors", async () => {
     const escapeByte = String.fromCharCode(0x1b)
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -257,8 +257,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects passing both admin public key flags together", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -277,8 +277,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects the removed bootstrap-root flag with a migration hint", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -292,8 +292,8 @@ describe("parseCliArguments", () => {
 
   it("escapes control bytes in unknown option errors", async () => {
     const escapeByte = String.fromCharCode(0x1b)
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -308,8 +308,8 @@ describe("parseCliArguments", () => {
   // disable downstream validation (e.g. `--host ""` would later present as
   // a missing host) and must therefore fail closed at the parser boundary.
   it("rejects an empty argument value (R-0000129)", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -322,8 +322,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects a whitespace-only argument value (R-0000129)", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -341,8 +341,8 @@ describe("parseCliArguments", () => {
   // both \r and \n as well as the combined \r\n sequence at the parser
   // boundary.
   it("rejects an argument value containing LF (R-0000129)", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -355,8 +355,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects an argument value containing CR (R-0000129)", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -369,8 +369,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects an argument value containing CRLF (R-0000129)", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -383,8 +383,8 @@ describe("parseCliArguments", () => {
   })
 
   it("rejects a multi-line expected host fingerprint value", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -406,8 +406,8 @@ describe("admin public key validation", () => {
     // root through realpathSync so the "regular file does not log"
     // assertions stay stable across platforms.
     TEST_DIR = realpathSync(mkdtempSync(join(tmpdir(), "create-paratix-test-")))
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
   })
 
@@ -1122,8 +1122,8 @@ describe("initial user parsing", () => {
 
   it("escapes control bytes in invalid initial user errors", async () => {
     const escapeByte = String.fromCharCode(0x1b)
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -1203,8 +1203,8 @@ describe("host parsing", () => {
   })
 
   it("exits for invalid hosts", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -1218,8 +1218,8 @@ describe("host parsing", () => {
 
   it("escapes control bytes in invalid host errors", async () => {
     const escapeByte = String.fromCharCode(0x1b)
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -1269,8 +1269,8 @@ describe("expected host fingerprint parsing", () => {
   })
 
   it("exits for invalid expected host fingerprints", async () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -1284,8 +1284,8 @@ describe("expected host fingerprint parsing", () => {
 
   it("escapes control bytes in direct expected host fingerprint validation errors", async () => {
     const escapeByte = String.fromCharCode(0x1b)
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     await expectProcessExit(() => {
@@ -1310,8 +1310,8 @@ describe("CliExitError + handleCliExit", () => {
   })
 
   it("throws a CliExitError instead of calling process.exit", () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     let caught: unknown
@@ -1328,8 +1328,8 @@ describe("CliExitError + handleCliExit", () => {
   })
 
   it("handleCliExit prints directly thrown CliExitError messages once", () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     try {
@@ -1343,8 +1343,8 @@ describe("CliExitError + handleCliExit", () => {
   })
 
   it("handleCliExit does not duplicate messages already printed by exitWithMessage", () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     try {
@@ -1365,8 +1365,8 @@ describe("CliExitError + handleCliExit", () => {
   })
 
   it("handleCliExit assigns exitCode and runs terminal cleanup for CliExitError", () => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
     const restoreTty = setProcessTtyForTest(true, true)
     const stdin = process.stdin as {
@@ -1394,8 +1394,8 @@ describe("CliExitError + handleCliExit", () => {
   })
 
   it("handleCliExit logs and assigns exitCode 1 for non-CliExitError values", () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     try {

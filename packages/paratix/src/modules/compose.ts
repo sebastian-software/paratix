@@ -1100,8 +1100,6 @@ async function rollbackComposeSystemdTargetAfterFailure(parameters: {
     // `parameters.needsDaemonReload` hint stays in the signature so callers
     // continue to document whether the failing branch had already mutated
     // systemd, but it is currently subsumed by the unit-file outcome.
-    void parameters.needsDaemonReload
-    void unitFileOutcome
     const reloadResult: ExecResult = await parameters.connection.exec(
       "systemctl daemon-reload",
       EXEC_OPTS

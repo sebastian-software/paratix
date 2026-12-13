@@ -48,8 +48,8 @@ function restoreStdoutIsTtyDescriptor(descriptor: PropertyDescriptor | undefined
 
 describe("promptForInitialUserConfig", () => {
   beforeEach(() => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
   })
 
@@ -170,8 +170,8 @@ describe("promptForInitialUserConfig", () => {
 
 describe("promptForHost", () => {
   beforeEach(() => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
   })
 
@@ -252,8 +252,8 @@ describe("resolveCliOrPromptHost", () => {
   it("fails fast without --host in non-interactive environments", async () => {
     const prompt = vi.fn().mockResolvedValue("prompted.example.com")
     const restoreTty = setProcessTtyForTest(false, false)
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
 
     try {
@@ -273,8 +273,8 @@ describe("resolveCliOrPromptHost", () => {
 
 describe("promptForAdminPublicKey", () => {
   beforeEach(() => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
   })
 
@@ -505,11 +505,11 @@ describe("createTerminalSelect", () => {
 
 describe("promptForHostFingerprint", () => {
   beforeEach(() => {
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
-    vi.spyOn(console, "log").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "log").mockImplementation(() => {
+      // Silence console output during the test.
     })
   })
 

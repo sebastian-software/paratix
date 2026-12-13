@@ -9,8 +9,7 @@ class MockReadline extends EventEmitter {
   }
 
   public question(_question: string, _callback: QuestionCallback): void {
-    void _question
-    void _callback
+    // Intentionally never answers the question.
   }
 }
 
