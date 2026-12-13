@@ -31,11 +31,11 @@ describe("scaffoldRuntime", () => {
 
   beforeEach(() => {
     spawnSyncMock.mockReset()
-    vi.spyOn(console, "log").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "log").mockImplementation(() => {
+      // Silence console output during the test.
     })
-    vi.spyOn(console, "error").mockImplementation((...args) => {
-      void args
+    vi.spyOn(console, "error").mockImplementation(() => {
+      // Silence console output during the test.
     })
     delete process.env.npm_config_user_agent
   })

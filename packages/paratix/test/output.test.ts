@@ -288,17 +288,16 @@ describe("printModuleResult", () => {
 
   it("unrefs the spinner timer so a missed stop call cannot keep the event loop alive", () => {
     const unrefSpy = vi.fn()
-    const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation(((
-      handler: (...args: unknown[]) => void,
-      _ms?: number
-    ) => {
-      // Return an opaque object with the same surface the spinner relies on
-      // (clearInterval + unref). Using a fake timer here lets the test assert
-      // that the production code calls unref() on whatever setInterval
-      // returned, regardless of the host runtime's Timeout shape.
-      void handler
-      return { unref: unrefSpy } as unknown as NodeJS.Timeout
-    }) as typeof setInterval)
+    // Return an opaque object with the same surface the spinner relies on
+    // (clearInterval + unref). Using a fake timer here lets the test assert
+    // that the production code calls unref() on whatever setInterval
+    // returned, regardless of the host runtime's Timeout shape.
+    const setIntervalSpy = vi
+      .spyOn(globalThis, "setInterval")
+      .mockImplementation(
+        ((_handler: (...args: unknown[]) => void, _ms?: number) =>
+          ({ unref: unrefSpy }) as unknown as NodeJS.Timeout) as typeof setInterval
+      )
     vi.spyOn(globalThis, "clearInterval").mockImplementation(() => {
       // noop: the matching mocked setInterval returns a fake timer that
       // clearInterval cannot consume. Suppressing the call here keeps the
