@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.1](https://github.com/sebastian-software/paratix/compare/create-paratix-v0.27.0...create-paratix-v0.27.1) (2026-12-14)
+
+
+### Miscellaneous Chores
+
+* **create-paratix:** Synchronize paratix workspace packages versions
+
 ## [0.27.0](https://github.com/sebastian-software/paratix/compare/create-paratix-v0.26.0...create-paratix-v0.27.0) (2026-12-07)
 
 
