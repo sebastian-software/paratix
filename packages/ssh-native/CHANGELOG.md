@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.27.1](https://github.com/sebastian-software/paratix/compare/ssh-native-v0.27.0...ssh-native-v0.27.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update p521 to 0.14.1 for RUSTSEC-2026-0662 ([#313](https://github.com/sebastian-software/paratix/issues/313)) ([37c999c](https://github.com/sebastian-software/paratix/commit/37c999c33c5a5cc9a1ecefbb01cb808877d9eb97))
+
 ## [0.27.0](https://github.com/sebastian-software/paratix/compare/ssh-native-v0.26.0...ssh-native-v0.27.0) (2026-12-07)
 
 
