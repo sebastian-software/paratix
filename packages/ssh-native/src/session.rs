@@ -9,11 +9,10 @@ use napi_derive::napi;
 use russh::client::Handle;
 use russh::Disconnect;
 
-use crate::auth::{authenticate, AuthInfo, AuthInput};
+use crate::auth::{authenticate, prepare_auth, AuthInfo, AuthRequest, KeyFile};
 use crate::connect::{bounded, tcp_and_handshake};
 use crate::error::{BindingError, Code};
 use crate::exec::{event_sink, start_exec, ExecChannel, ExecRequest};
-use crate::file_certificate::FileCertificate;
 use crate::guarded;
 use crate::handler::{ClientHandler, DisconnectFn, DisconnectInfo, HostCheck, Shared, VerifyFn};
 use crate::hostkey::HostKeyInfo;
@@ -109,6 +108,7 @@ struct ConnectInput {
     private_key: Option<Buffer>,
     certificate: Option<Buffer>,
     password: Option<Buffer>,
+    passphrase: Option<Buffer>,
     agent_forward: bool,
     host_certificates: bool,
 }
@@ -127,6 +127,7 @@ pub fn connect<'env>(
     private_key: Option<Buffer>,
     certificate: Option<Buffer>,
     password: Option<Buffer>,
+    passphrase: Option<Buffer>,
     agent_forward: bool,
     verify_host: Function<'_, sys::napi_value, Promise<bool>>,
     on_disconnect: Function<'_, sys::napi_value, ()>,
@@ -142,6 +143,7 @@ pub fn connect<'env>(
         private_key,
         certificate,
         password,
+        passphrase,
         agent_forward,
         host_certificates: host_certificates.unwrap_or(false),
     };
@@ -153,19 +155,27 @@ pub fn connect<'env>(
         )
         .into());
     }
+    if options.passphrase.is_some() && options.private_key.is_none() {
+        return Err(BindingError::new(Code::AuthFailed, "passphrase requires privateKey").into());
+    }
     // Copy secrets synchronously: JS zero-fills its buffers right after this
     // call returns, before the future below runs.
     let auth = if let Some(socket) = options.agent.clone() {
-        AuthInput::Agent(socket)
+        AuthRequest::Agent(socket)
     } else if let Some(key) = options.private_key.as_ref() {
-        AuthInput::PrivateKey(copy_secret(key))
+        AuthRequest::KeyFile {
+            file: KeyFile {
+                key: copy_secret(key),
+                passphrase: options.passphrase.as_ref().map(copy_secret),
+            },
+            certificate: options.certificate.as_ref().map(copy_secret),
+        }
     } else if let Some(password) = options.password.as_ref() {
-        AuthInput::Password(copy_secret(password))
+        AuthRequest::Password(copy_secret(password))
     } else {
         return Err(BindingError::new(Code::AuthFailed, "no authentication method given").into());
     };
     let agent_forward = options.agent_forward;
-    let certificate = options.certificate.as_ref().map(copy_secret);
     let agent_forward_socket = match (agent_forward, options.agent.clone()) {
         (false, _) => None,
         (true, Some(socket)) => Some(socket),
@@ -187,16 +197,18 @@ pub fn connect<'env>(
     drop(options.private_key);
     drop(options.certificate);
     drop(options.password);
+    drop(options.passphrase);
 
     env.spawn_future(guarded(async move {
         // Invalid local material must fail before TCP/handshake, even when
         // the configured host is unreachable. No username/principal rule:
         // AuthorizedPrincipalsFile can authorize a different principal.
-        let auth = match (auth, certificate) {
-            (AuthInput::PrivateKey(key), Some(certificate)) => {
-                AuthInput::Certificate(Box::new(FileCertificate::prepare(key, certificate)?))
-            }
-            (auth, _) => auth,
+        // Key decoding runs on the blocking pool; an abort returns at once,
+        // the decoded key is then dropped (and zeroized) when it finishes.
+        let auth = tokio::select! {
+            biased;
+            () = abort.fired() => return Err(BindingError::aborted()),
+            auth = prepare_auth(auth) => auth?,
         };
         let shared = Shared::new(Some(on_disconnect));
         let handler = ClientHandler {

@@ -23,6 +23,7 @@ pub enum Code {
     SftpStatus,
     UnsupportedKey,
     EncryptedKey,
+    KeyDecryptFailed,
     Internal,
 }
 
@@ -40,6 +41,7 @@ impl Code {
             Code::SftpStatus => "SFTP_STATUS",
             Code::UnsupportedKey => "UNSUPPORTED_KEY",
             Code::EncryptedKey => "ENCRYPTED_KEY",
+            Code::KeyDecryptFailed => "KEY_DECRYPT_FAILED",
             Code::Internal => "INTERNAL",
         }
     }
@@ -101,6 +103,23 @@ impl BindingError {
             "the private key type is not supported",
         )
     }
+
+    /// `ENCRYPTED_KEY`: the key file is encrypted and no passphrase was given.
+    pub fn encrypted_key() -> Self {
+        Self::new(
+            Code::EncryptedKey,
+            "the private key is encrypted; set the passphrase option to decrypt it",
+        )
+    }
+
+    /// `KEY_DECRYPT_FAILED`: the key file is encrypted, a passphrase was given
+    /// and decryption failed. Never names the passphrase or key material.
+    pub fn key_decrypt_failed() -> Self {
+        Self::new(
+            Code::KeyDecryptFailed,
+            "the private key could not be decrypted: wrong passphrase or corrupted key file",
+        )
+    }
 }
 
 impl fmt::Display for BindingError {
@@ -144,10 +163,7 @@ fn channel_open_reason(reason: &russh::ChannelOpenFailure) -> String {
 pub fn from_key_error(err: &russh::keys::Error) -> BindingError {
     use russh::keys::Error as K;
     match err {
-        K::KeyIsEncrypted => BindingError::new(
-            Code::EncryptedKey,
-            "the private key is encrypted; passphrases are not supported",
-        ),
+        K::KeyIsEncrypted => BindingError::encrypted_key(),
         K::UnsupportedKeyType {
             key_type_string, ..
         } => BindingError::unsupported_key_type(key_type_string.clone()),

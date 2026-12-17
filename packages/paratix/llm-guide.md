@@ -179,10 +179,17 @@ available); the password connection does not reuse the agent. `agentForward: tru
 working agent and successful agent authentication: a missing/unusable socket or failed login
 aborts before a password prompt.
 
-Key files must be unencrypted PEM/OpenSSH text for Ed25519, RSA, or ECDSA (P-256/P-384/P-521).
-Encrypted files (`ENCRYPTED_KEY`), DSA, hardware-backed `sk-*` key files, and unsupported or corrupt
-formats (`UNSUPPORTED_KEY`) fail on the first attempt, without further ports or reconnect retries.
-To use an encrypted key, load it into an agent and omit both `privateKey` and `certificate`. See the
+Key files must be PEM/OpenSSH text for Ed25519, RSA, or ECDSA (P-256/P-384/P-521). An encrypted
+file (OpenSSH format or encrypted PKCS#8) needs `ssh.passphrase`, a string or a handle from
+`secret.provider(...).deferred(reference)`; it requires `ssh.privateKey`, also applies to a
+`certificate` file login, and is ignored for an unencrypted file. A handle is resolved once per run,
+after the native binding check and before the first connect. Without `passphrase`, an encrypted
+file fails with `ENCRYPTED_KEY`; a wrong passphrase or corrupted file fails with
+`KEY_DECRYPT_FAILED`. DSA, hardware-backed `sk-*` key files, and unsupported or corrupt formats
+(`UNSUPPORTED_KEY`) also fail. All three codes fail on the first attempt, without further ports or
+reconnect retries, and no message contains the passphrase. Alternatively, load an encrypted key into
+an agent and omit `privateKey`, `certificate` and `passphrase`. The `rsync` module cannot pass a
+passphrase to OpenSSH and aborts when `ssh.passphrase` is set. See the
 [native binding's key requirements](https://github.com/sebastian-software/paratix/blob/main/packages/ssh-native/README.md).
 
 For file-based OpenSSH user-certificate authentication, set `ssh.certificate` to a nonempty path
@@ -359,6 +366,7 @@ export default server({
     // certificate: "~/.ssh/id_ed25519-cert.pub", // Matching user certificate; requires privateKey
     // agentForward: false,          // Forward SSH agent to remote
     // passwordFallback: false,     // Only without privateKey; fallback after failed agent login
+    // passphrase: secrets.deferred("op://Vault/key/password"), // Encrypted privateKey; string or SecretHandle
     // sudoPassword: "...",
     // reconnectTimeout: 30000,
     // strictHostKeyChecking: "yes", // default; set "accept-new" only for explicit TOFU
@@ -1345,12 +1353,16 @@ or `ssh.sudoPassword`, because `SshConfig` is constructed before prewarm; see
 opaque handle bound to that exact provider instance and reference. Neither its creation nor
 import starts provider I/O; no module, environment meta, or `_prewarmSecrets` hook is registered.
 
-Use the handle as `ssh.signer.stepCa`'s password. The host-certificate module resolves it only
-when a real apply reconfirms signing need. Check, dry-run, and a matching certificate use no
+Use the handle as `ssh.signer.stepCa`'s password, or as `SshConfig.passphrase` or the `passphrase` of
+`ssh.verifyLogin`. The host-certificate module resolves it only when a real apply reconfirms
+signing need; the runner resolves `ssh.passphrase` once per run before the first connect;
+`ssh.verifyLogin` resolves it only when a login is due. Check, dry-run, and a matching certificate use no
 signer credential. Ordinary `.resolve(...)` modules retain their early-secret behavior above.
 Deferred references use ordinary credential semantics, without TOTP suffix conversion or provider
-inference. `secret.provider("manual")` prompts only at actual need with the safe consumer label
-“SSH certificate signer”; it does not display the raw reference or use its ordinary binding labels.
+inference. `secret.provider("manual")` prompts only at actual need and uses the `reference` as the
+prompt label, so choose a reference that is safe to display and distinguishes several deferred
+prompts in one run; it does not use ordinary binding labels. `secret.provider("1password")` reads
+the `reference` through `op read`.
 
 Handles contain no decrypted values or resolution promises. Run-scoped deduplication and masking
 end with that run; the next run cannot reuse a cached credential. Inspect/string output is
@@ -1392,14 +1404,15 @@ behavior; they do not satisfy a stopped or disabled target.
 | `ssh.knownHosts`              | `(host: string, options?: { expectedFingerprint?: string; port?: number; publicKey?: string; state?: "absent" \| "present" }): Module` | Yes                             |
 | `ssh.knownHostsCertAuthority` | `(user: string, options: KnownHostsCertAuthorityOptions): Module`                                                                      | Yes                             |
 | `ssh.trustedUserCa`           | `(options: TrustedUserCaOptions): Module`                                                                                              | Yes                             |
+| `ssh.verifyLogin`             | `(user: string, options: VerifyLoginOptions): Module`                                                                                  | Yes (read-only)                 |
 
 **Trust anchor requirement for `ssh.knownHosts` (`state: "present"`):** In the default `present` state, either `expectedFingerprint` or `publicKey` must be set. Without a trust anchor, the module constructor throws immediately because `check` would otherwise treat any existing `known_hosts` entry, including older and potentially compromised TOFU acceptances, as `ok` and skip the anchor comparison. No anchor is required for `state: "absent"`, because that state removes the entry.
 
 #### `ssh.authorizedKeys`
 
 `ssh.authorizedKeys(user, key, options?)` manages one public-key line in the target user's
-`~/.ssh/authorized_keys`. `AuthorizedKeysOptions` (`{ options?: AuthorizedKeyOptions; state?:
-"absent" | "present" }`) and `AuthorizedKeyOptions` are exported from both `paratix/modules` and
+`~/.ssh/authorized_keys`. `AuthorizedKeysOptions` (`{ allowOptionChange?: boolean; options?: AuthorizedKeyOptions;
+sameOptionsAs?: string; state?: "absent" | "present" }`) and `AuthorizedKeyOptions` are exported from both `paratix/modules` and
 `paratix`. `key` is a complete public key; an options prefix in `key` is rejected, so restrictions
 go through `options`. The Unix account must already exist, so place `user.present` earlier in
 `run`.
@@ -1440,8 +1453,21 @@ deliberately; `options: {}` writes the key without options. A line that cannot b
 contains the blob as a token makes both states `failed`, because sshd may still honor it; fix or
 remove that line manually. The same applies to the same blob under a different key type. A line
 whose options contain `cert-authority` trusts a certificate authority rather than the plain key,
-so it is kept unchanged in both states, even for the same blob. Settings other than `options`
-and `state` throw at construction.
+so it is kept unchanged in both states, even for the same blob. Unknown settings throw at
+construction.
+
+`sameOptionsAs` protects a key rotation. It names a public key (for example the key being rotated
+out) whose existing line on the host must carry exactly the declared `options` before this key is
+written. Options are compared as sets: order-independent, names case-insensitive, values
+byte-exact. A difference, an unreadable option block or several option variants of that key make
+check `needs-apply` and dry-run and apply `failed` before any write, naming only option names.
+`allowOptionChange: true` accepts a deliberate change; it is valid only with `sameOptionsAs`. It
+also lifts the refusal for an unreadable option block and for several option variants. When
+the `sameOptionsAs` key is not in the file, the guard is inactive and the result detail says so.
+`sameOptionsAs` requires `state: "present"` and a key blob other than `key`. The module name then
+reads `ssh.authorizedKeys: <user> (present, same options as SHA256:…)`, or `option change allowed
+against` with `allowOptionChange`. Declare the new key before the old key's declaration, so the
+guard sees the old line as it stands on the host.
 
 Not supported: several lines for one key with different options (for example one per `from`
 source), and two calls for the same user and blob in one playbook; they overwrite each other on
@@ -1496,6 +1522,52 @@ ownership manually. The file content still travels as the stdout of a command ru
 during every check, dry-run and apply, so sudo I/O logging (`log_output`) records it. Apply refuses to publish
 when the file changed between the read and the replace. For a complete restricted account, see
 the [restricted-accounts recipe](https://github.com/sebastian-software/paratix/blob/main/docs/user-guide/restricted-accounts.md).
+
+#### `ssh.verifyLogin`
+
+`ssh.verifyLogin(user, options)` proves that a new key logs in on its own, before the key it replaces
+is removed. `VerifyLoginOptions` is exported from both `paratix/modules` and `paratix`:
+
+| Option       | Meaning                                                                                                                                                   |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `publicKey`  | Required. The new public key; the login must be accepted with exactly this key.                                                                           |
+| `privateKey` | Required. Private key file of the new key on the controller; a leading `~` is expanded.                                                                   |
+| `passphrase` | Passphrase of an encrypted `privateKey`; prefer `secret.provider(…).deferred(reference)`. Resolved only when a login is due; never in messages or output. |
+| `replaces`   | The public key being replaced. Adds its fingerprint to the module name and enables the self-lockout warning.                                              |
+| `loginOnly`  | Only log in, compare the accepted key and close, without `id -un`. For `command=`, `ForceCommand` or a restricted shell. Cannot be combined with `sudo`.  |
+| `sudo`       | Also run a non-interactive sudo test; only for the account of the server definition. Uses the sudo password known in this run, otherwise `sudo -n true`.  |
+
+The module reads the user's `authorized_keys` read-only through the main session and never changes
+the target. If the key blob is missing, check reports `needs-apply` without a login, apply fails with
+`new key is not installed in authorized_keys`, and dry-run reports `skipped` with
+`(dry-run: new key not installed yet)`. A missing account or one without a safe home directory
+behaves the same, but apply fails with `account <user> does not exist or has no safe home
+directory`. Otherwise it opens a fresh connection to the same host, port
+and verified host key, offering only `privateKey` (never the agent, a password or a certificate),
+with exactly one attempt. A different host key aborts without a `known_hosts` write. The accepted
+key must have the fingerprint of `publicKey`, and `id -un` must print `user`. No command runs unless
+the server accepted exactly `publicKey` (not a certificate), and the sudo test runs, with the sudo
+password, only after `id -un` printed `user`. A passed check is `ok`,
+never `changed`, and is remembered per connection and `authorized_keys` content.
+
+Failures read `[ssh.verifyLogin: <user> SHA256:<new> (replaces SHA256:<old>)] on <host>:<port>: <cause>`.
+Causes include `login rejected for …` (with a `from=` hint when the new line has one), `wrong
+identity …`, `wrong account …`, `sudo test failed …`, `host key verification failed …` and
+`the line of the new key carries command=, … set loginOnly: true`. With `replaces`, a masked line
+`Warning: [label] the main connection logs in as <user> with the key being replaced (<fingerprint>);
+switch the server definition to the new key before removing the old one` goes to stderr when the
+main connection authenticates as `user` with that raw key. Only keys whose private part is on the
+controller and whose `from=` admits the controller can be verified. The module needs the runner's
+real SSH connection; fakes and wrapped connections fail.
+
+Rotate in two stages. Stage 1 in this order: `ssh.authorizedKeys(user, newKey, { options,
+sameOptionsAs: oldKey })`, `ssh.verifyLogin(user, { publicKey: newKey, privateKey, replaces: oldKey
+})`, then the existing `ssh.authorizedKeys(user, oldKey, …)`. Stage 2: the new-key declaration
+unchanged, `ssh.verifyLogin`, `ssh.authorizedKeys(user, oldKey, { state: "absent" })`, then
+`ssh.verifyLogin` again. Never apply the stage 1 playbook to a target that finished stage 2: it
+installs the old key again. If the rotated key is the management key, switch the server definition
+to the new key (with `passphrase`) before stage 2, and never make a `command=` key the server
+definition's key. See the [key-rotation guide](https://github.com/sebastian-software/paratix/blob/main/docs/user-guide/key-rotation.md).
 
 #### `ssh.hostCertificate`
 
@@ -2509,7 +2581,7 @@ and `apply` contract and may return a short `detail`; do not depend on internal 
 13. Do NOT call `server()` without all required fields (`name`, `host`, `ssh`, `run`) -- it throws at construction time. `name` and `host` must not be empty strings.
 14. Do NOT use empty arrays for `ssh.ports` or empty strings for `ssh.user`/`ssh.privateKey`/`ssh.certificate` -- validation rejects these. `ssh.certificate` requires `ssh.privateKey`; omit both to use the SSH agent instead.
 15. Do NOT return loose `meta: { ... }` maps from custom modules -- always use typed meta entries.
-16. Do NOT set `ssh.sudoPassword` or initial SSH credentials to values from `secret.provider(...).resolve(...)`, `op.resolve()`, or `meta.env()` -- `SshConfig` is frozen at server construction time, before any module in `run` executes. This still holds even though `op.resolve` now resolves its references up front, right after the command starts: that up-front resolution runs inside `runPlaybook`, which is already after construction time, so it is exactly as unreachable for `SshConfig` as the module's own `apply()` step always was. Use a static source like `process.env.SUDO_PASSWORD` or a variable populated before the server definition is imported.
+16. Do NOT set `ssh.sudoPassword` or initial SSH credentials to values from `secret.provider(...).resolve(...)`, `op.resolve()`, or `meta.env()` -- `SshConfig` is frozen at server construction time, before any module in `run` executes. This still holds even though `op.resolve` now resolves its references up front, right after the command starts: that up-front resolution runs inside `runPlaybook`, which is already after construction time, so it is exactly as unreachable for `SshConfig` as the module's own `apply()` step always was. Use a static source like `process.env.SUDO_PASSWORD` or a variable populated before the server definition is imported. `ssh.passphrase` may instead be a handle from `secret.provider(...).deferred(reference)`: it only names the secret at construction, and the runner resolves it before the first connect. Facade values from `.resolve(...)` remain forbidden there too, and `deferred()` handles are not accepted for `sudoPassword`.
 
 ## Testing Patterns
 

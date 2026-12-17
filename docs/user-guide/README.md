@@ -14,16 +14,35 @@ Windows and other platforms are unsupported for playbook execution. Installation
 
 Keep optional dependencies enabled when installing: they supply the binary for your platform. Published packages require no Rust toolchain; Rust is needed only when contributing to and building this repository.
 
-Private key files must be unencrypted text in a supported PEM or OpenSSH format. DSA keys, hardware-backed `sk-*` key files, binary key formats, and encrypted files are unsupported. For supported algorithms and agent use, see the [native binding's key requirements](../../packages/ssh-native/README.md#authentication-and-key-formats). For recovery, see [native SSH loading failures](./troubleshooting.md#the-native-ssh-binding-cannot-be-loaded).
+Private key files must be text in a supported PEM or OpenSSH format. An encrypted file needs `ssh.passphrase` (see [encrypted private keys](#use-an-encrypted-private-key)). DSA keys, hardware-backed `sk-*` key files, and binary key formats are unsupported. For supported algorithms and agent use, see the [native binding's key requirements](../../packages/ssh-native/README.md#authentication-and-key-formats). For recovery, see [native SSH loading failures](./troubleshooting.md#the-native-ssh-binding-cannot-be-loaded).
 
 Key exchange needs no configuration. Paratix negotiates a hybrid post-quantum exchange automatically
 when the server offers one, preferring ML-KEM (`mlkem768x25519-sha256`) and also supporting SNTRUP
 (`sntrup761x25519-sha512` and its `@openssh.com` name). For example, OpenSSH 9.6p1 on Ubuntu 24.04
 now uses SNTRUP; servers without a hybrid exchange keep using classical key exchange.
 
+## Use an encrypted private key
+
+Set `ssh.passphrase` next to `ssh.privateKey` to log in with an encrypted OpenSSH or PKCS#8 key file. Prefer a deferred handle over a string literal; Paratix resolves it once per run, after the native binding check and before the first connect:
+
+```typescript
+import { secret } from "paratix/modules"
+
+const secrets = secret.provider("1password")
+
+ssh: {
+  user: "deploy",
+  ports: [22],
+  privateKey: "~/.ssh/id_ed25519",
+  passphrase: secrets.deferred("op://Infrastructure/deploy key/password"),
+},
+```
+
+`passphrase` requires `privateKey` and also applies to a `certificate` file login. It is ignored for an unencrypted file. Without a passphrase an encrypted file fails with `ENCRYPTED_KEY`; a wrong passphrase or a corrupted file fails with `KEY_DECRYPT_FAILED`. Neither message contains the passphrase. The `rsync` module cannot hand a passphrase to OpenSSH and aborts when `ssh.passphrase` is set; see [key rotation](./key-rotation.md#notes) for the alternatives.
+
 ## Authenticate with a user certificate
 
-For a server that authorizes OpenSSH user certificates, configure the matching unencrypted
+For a server that authorizes OpenSSH user certificates, configure the matching
 private key and certificate on the controller. In your playbook's `server()` definition, use:
 
 ```typescript
@@ -47,7 +66,6 @@ trust or server authorization. RSA user certificates use RSA-SHA2 without enabli
 
 For an agent-held certificate, omit both `privateKey` and `certificate` and use the agent in
 `SSH_AUTH_SOCK`. Attaching an external certificate file to a raw agent key is unsupported.
-Encrypted private keys still require an agent.
 
 Each reconnect reloads both configured files, allowing certificate renewal at the same path;
 an expired or otherwise invalid certificate stops the reconnect immediately. After a successful
@@ -237,9 +255,10 @@ Use these guides alongside the package READMEs:
 
 1. [Host certificates](./host-certificates.md) explains controller-side signing, renewal during runs, and recovery after interruption.
 2. [Restricted accounts](./restricted-accounts.md) shows how to create a read-only diagnostic login with a forced command, restricted key options, and a managed sshd `Match` block.
-3. [Troubleshooting](./troubleshooting.md) explains common local runtime, certificate, host-key, and reconnect failures.
-4. [Choosing an automation tool](./comparison.md) compares Paratix with Ansible and pyinfra.
-5. [Migration notes](./migration.md) lists upgrades that require action in an existing Paratix project.
+3. [Key rotation](./key-rotation.md) replaces an SSH login key in two stages and proves the new key before the old one is removed.
+4. [Troubleshooting](./troubleshooting.md) explains common local runtime, certificate, host-key, and reconnect failures.
+5. [Choosing an automation tool](./comparison.md) compares Paratix with Ansible and pyinfra.
+6. [Migration notes](./migration.md) lists upgrades that require action in an existing Paratix project.
 
 For the complete TypeScript API and built-in module reference, see the
 [TypeScript API and Module Reference](../../packages/paratix/llm-guide.md).

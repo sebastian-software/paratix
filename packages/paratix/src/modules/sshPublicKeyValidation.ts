@@ -1,4 +1,4 @@
-import { extractAlgoFromKey } from "../knownHosts.js"
+import { computeFingerprint, extractAlgoFromKey } from "../knownHosts.js"
 
 const UINT32_SIZE = 4
 const ED25519_PUBLIC_KEY_SIZE = 32
@@ -20,6 +20,16 @@ const AUTHORIZED_KEY_ALGORITHMS = new Set([
 export type AuthorizedKeyIdentity = {
   blob: string
   keyType: string
+}
+
+/**
+ * `SHA256:` fingerprint of a key blob, as the server reports it.
+ *
+ * @param identity - Key type and base64 blob of a public key.
+ * @returns The `SHA256:` fingerprint without base64 padding.
+ */
+export function authorizedKeyFingerprint(identity: AuthorizedKeyIdentity): string {
+  return computeFingerprint(Buffer.from(identity.blob, "base64"))
 }
 
 type SshStringField = {

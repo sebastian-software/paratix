@@ -45,6 +45,7 @@ export type {
   LocalHostCertificateSignerOptions,
   StepCaHostCertificateSignerOptions,
   TrustedUserCaOptions,
+  VerifyLoginOptions,
 } from "./ssh.js"
 export { sshd } from "./sshd.js"
 export type { SshdMatchCriteria, SshdMatchDirectives, SshdMatchOptions } from "./sshd.js"

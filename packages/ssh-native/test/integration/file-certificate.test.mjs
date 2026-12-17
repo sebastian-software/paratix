@@ -9,6 +9,7 @@ import { setImmediate } from "node:timers/promises"
 
 import { binding } from "../helpers/binding.mjs"
 import { check, fixtures, target } from "./lib/context.mjs"
+import { publicKeyFingerprint } from "./lib/keys.mjs"
 import { connectWithKeyFile, pinnedVerifier, run, targetOptions } from "./lib/remote.mjs"
 
 const INVALID_CERTIFICATE = "certificate-invalid"
@@ -24,18 +25,20 @@ function assertZeroed(bytes) {
 /**
  * @param keyPath private key path
  * @param certificatePath OpenSSH public credential to send
- * @param port CA-only profile port
+ * @param overrides `port` (CA-only profile port) and, for an encrypted
+ *   private key, its `passphrase` Buffer
  * @returns the authenticated session
  */
-function connectCertificate(keyPath, certificatePath, port) {
+function connectCertificate(keyPath, certificatePath, overrides) {
   const privateKey = readFileSync(keyPath)
   const certificate = readFileSync(certificatePath)
   const pending = binding.connect(
-    targetOptions({ certificate, port, privateKey }),
+    targetOptions({ ...overrides, certificate, privateKey }),
     pinnedVerifier()
   )
   assertZeroed(privateKey)
   assertZeroed(certificate)
+  if (overrides.passphrase) assertZeroed(overrides.passphrase)
   return pending
 }
 
@@ -62,13 +65,15 @@ describe("file user certificates", () => {
       const port = target().ports.userCa
       // No bare-key fallback is possible on this sshd profile.
       await assert.rejects(connectWithKeyFile(path, { port }), { code: "AUTH_FAILED" })
-      const session = await connectCertificate(path, `${path}-cert.pub`, port)
+      const session = await connectCertificate(path, `${path}-cert.pub`, { port })
       try {
         assert.deepEqual(session.authInfo, {
           algorithm,
           attempts: 1,
           identityKind: "certificate",
           method: "publickey",
+          // The certified public key, not the certificate.
+          publicKeyFingerprint: publicKeyFingerprint(`${path}.pub`),
         })
         const result = await run(session, "id -un")
         assert.equal(result.stdout.trim(), target().user)
@@ -87,7 +92,7 @@ describe("file user certificates", () => {
       const path = fixtures().fileCertKeys.rsa
       const port = target().ports.rsaCa
       await assert.rejects(connectWithKeyFile(path, { port }), { code: "AUTH_FAILED" })
-      const session = await connectCertificate(path, `${path}-cert.pub`, port)
+      const session = await connectCertificate(path, `${path}-cert.pub`, { port })
       try {
         assert.match(
           session.authInfo.algorithm ?? "",
@@ -160,6 +165,45 @@ describe("file user certificates", () => {
     }
   })
 
+  check("logs in with a certificate and an encrypted key with its passphrase", async () => {
+    const { encryptedCertKey, encryptedKeyPassphrase } = fixtures()
+    const session = await connectCertificate(encryptedCertKey, `${encryptedCertKey}-cert.pub`, {
+      passphrase: Buffer.from(encryptedKeyPassphrase),
+      port: target().ports.userCa,
+    })
+    try {
+      assert.deepEqual(session.authInfo, {
+        algorithm: "ssh-ed25519-cert-v01@openssh.com",
+        attempts: 1,
+        identityKind: "certificate",
+        method: "publickey",
+        publicKeyFingerprint: publicKeyFingerprint(`${encryptedCertKey}.pub`),
+      })
+      const result = await run(session, "id -un")
+      assert.equal(result.stdout.trim(), target().user)
+    } finally {
+      await session.close()
+    }
+  })
+
+  check("maps a missing or wrong certificate key passphrase before TCP", async () => {
+    const { encryptedCertKey, encryptedKeyPassphrase } = fixtures()
+    const certificate = `${encryptedCertKey}-cert.pub`
+    for (const { code, passphrase } of [
+      { code: "ENCRYPTED_KEY", passphrase: undefined },
+      { code: "KEY_DECRYPT_FAILED", passphrase: Buffer.from(`wrong-${encryptedKeyPassphrase}`) },
+    ]) {
+      // An unreachable port distinguishes local preflight from connect errors.
+      // eslint-disable-next-line no-await-in-loop -- verify each passphrase case independently
+      await assert.rejects(
+        connectCertificate(encryptedCertKey, certificate, { passphrase, port: 1 }),
+        {
+          code,
+        }
+      )
+    }
+  })
+
   check("retains private-key error codes during certificate preflight", async () => {
     for (const [keyPath, code] of [
       [fixtures().encryptedKey, "ENCRYPTED_KEY"],
@@ -167,20 +211,21 @@ describe("file user certificates", () => {
     ]) {
       // An unreachable port distinguishes local preflight from connect errors.
       // eslint-disable-next-line no-await-in-loop -- verify the two independent key formats
-      await assert.rejects(connectCertificate(keyPath, `${fixtures().certKey}-cert.pub`, 1), {
-        code,
-      })
+      await assert.rejects(
+        connectCertificate(keyPath, `${fixtures().certKey}-cert.pub`, { port: 1 }),
+        {
+          code,
+        }
+      )
     }
   })
 
   for (const name of ["untrusted", "wrongPrincipal"]) {
     check(`reports a generic server rejection for a ${name} certificate`, async () => {
       await assert.rejects(
-        connectCertificate(
-          fixtures().fileCertKeys.p384,
-          fixtures().invalidCertificates[name],
-          target().ports.userCa
-        ),
+        connectCertificate(fixtures().fileCertKeys.p384, fixtures().invalidCertificates[name], {
+          port: target().ports.userCa,
+        }),
         (error) => {
           const nativeError = /** @type {import("../../index.js").NativeSshError} */ (error)
           assert.equal(nativeError.code, "AUTH_FAILED")

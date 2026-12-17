@@ -11,7 +11,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
  */
 const SECRET_SINK_STATE_KEY = Symbol.for("paratix.secretSink.state")
 const RUNNER_ABORT_SIGNAL_STORAGE_KEY = Symbol.for("paratix.runnerAbortSignal.storage")
-const SLOT_KEYS = [SECRET_SINK_STATE_KEY, RUNNER_ABORT_SIGNAL_STORAGE_KEY] as const
+/**
+ * #315: the deferred secret handle registry and the SSH internal access path
+ * follow the same pattern, so a handle created by the library is resolvable by
+ * the CLI runner and `rsync` in the library sees the CLI's connection flags.
+ */
+const DEFERRED_SECRET_REGISTRY_KEY = Symbol.for("paratix.deferredSecret.registry")
+const SSH_INTERNAL_ACCESS_KEY = Symbol.for("paratix.ssh.internalAccess")
+const SLOT_KEYS = [
+  SECRET_SINK_STATE_KEY,
+  RUNNER_ABORT_SIGNAL_STORAGE_KEY,
+  DEFERRED_SECRET_REGISTRY_KEY,
+  SSH_INTERNAL_ACCESS_KEY,
+] as const
 
 const registry = globalThis as Record<symbol, unknown>
 
@@ -154,6 +166,97 @@ describe("process-wide state slots (#193)", () => {
         )
 
         expect(registry[RUNNER_ABORT_SIGNAL_STORAGE_KEY]).toBe(value)
+      }
+    )
+  })
+
+  describe("deferred secret registry slot (#315)", () => {
+    it("creates the slot eagerly and shares handles between module copies", async () => {
+      Reflect.deleteProperty(registry, DEFERRED_SECRET_REGISTRY_KEY)
+      vi.resetModules()
+      const first = await import("../src/modules/deferredSecret.js")
+      const state = registry[DEFERRED_SECRET_REGISTRY_KEY] as
+        { handles?: unknown; version?: unknown } | undefined
+      expect(state?.version).toBe(1)
+      expect(state?.handles).toBeInstanceOf(WeakMap)
+
+      const handle = first.createSecretHandle(
+        { name: "fixture", reference: "fixture" },
+        Symbol("k")
+      )
+      vi.resetModules()
+      const second = await import("../src/modules/deferredSecret.js")
+
+      expect(registry[DEFERRED_SECRET_REGISTRY_KEY]).toBe(state)
+      expect(second.isSecretHandle(handle)).toBe(true)
+      expect(second.isSecretHandle({ ...handle })).toBe(false)
+    })
+
+    it.each([
+      { label: "a newer layout version", value: { handles: new WeakMap(), version: 2 } },
+      { label: "handles that are not a WeakMap", value: { handles: new Map(), version: 1 } },
+      { label: "a primitive", value: "foreign" },
+    ])("fails the deferredSecret import closed when the slot holds $label", async ({ value }) => {
+      registry[DEFERRED_SECRET_REGISTRY_KEY] = value
+      vi.resetModules()
+
+      await expect(import("../src/modules/deferredSecret.js")).rejects.toThrow(
+        "paratix.deferredSecret.registry"
+      )
+
+      expect(registry[DEFERRED_SECRET_REGISTRY_KEY]).toBe(value)
+    })
+  })
+
+  describe("SSH internal access slot (#315)", () => {
+    it("creates the slot eagerly and shares connection internals between module copies", async () => {
+      Reflect.deleteProperty(registry, SSH_INTERNAL_ACCESS_KEY)
+      vi.resetModules()
+      const first = await import("../src/sshInternalAccess.js")
+      const state = registry[SSH_INTERNAL_ACCESS_KEY] as
+        { connections?: unknown; version?: unknown } | undefined
+      expect(state?.version).toBe(1)
+      expect(state?.connections).toBeInstanceOf(WeakMap)
+
+      const connection = {}
+      first.registerSshConnectionInternals(connection, { passphraseConfigured: true })
+      vi.resetModules()
+      const second = await import("../src/sshInternalAccess.js")
+
+      expect(registry[SSH_INTERNAL_ACCESS_KEY]).toBe(state)
+      expect(second.getSshConnectionInternals(connection)).toStrictEqual({
+        passphraseConfigured: true,
+      })
+      expect(second.getSshConnectionInternals({})).toBeUndefined()
+      expect(second.getSshConnectionInternals(null)).toBeUndefined()
+    })
+
+    it("ignores entries whose shape another copy did not fill", async () => {
+      Reflect.deleteProperty(registry, SSH_INTERNAL_ACCESS_KEY)
+      vi.resetModules()
+      const access = await import("../src/sshInternalAccess.js")
+      const state = registry[SSH_INTERNAL_ACCESS_KEY] as { connections: WeakMap<object, unknown> }
+      const connection = {}
+      state.connections.set(connection, { passphraseConfigured: "yes" })
+
+      expect(access.getSshConnectionInternals(connection)).toBeUndefined()
+    })
+
+    it.each([
+      { label: "a newer layout version", value: { connections: new WeakMap(), version: 2 } },
+      { label: "connections that are not a WeakMap", value: { connections: {}, version: 1 } },
+      { label: "a primitive", value: 7 },
+    ])(
+      "fails the sshInternalAccess import closed when the slot holds $label",
+      async ({ value }) => {
+        registry[SSH_INTERNAL_ACCESS_KEY] = value
+        vi.resetModules()
+
+        await expect(import("../src/sshInternalAccess.js")).rejects.toThrow(
+          "paratix.ssh.internalAccess"
+        )
+
+        expect(registry[SSH_INTERNAL_ACCESS_KEY]).toBe(value)
       }
     )
   })

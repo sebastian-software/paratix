@@ -1,6 +1,7 @@
 import type { SshConfig } from "./types.js"
 
 import { validateExpectedHostPublicKey } from "./knownHosts.js"
+import { isSecretHandle } from "./modules/deferredSecret.js"
 
 const STRICT_HOST_KEY_ERROR = `Invalid property 'ssh.strictHostKeyChecking' (expected "accept-new", "no", or "yes")`
 const MAX_TCP_PORT = 65_535
@@ -135,9 +136,40 @@ function collectCertificateErrors(ssh: Record<string, unknown>, errors: string[]
   }
 }
 
-function collectOptionalSshFieldErrors(ssh: Record<string, unknown>, errors: string[]): void {
+/**
+ * `passphrase` accepts a non-empty string or an original `deferred()` handle.
+ * Copied, serialized or foreign handles are not registered and are rejected.
+ * The message never contains the value.
+ * @param ssh - The raw ssh block.
+ * @param errors - Collected validation errors.
+ */
+function collectPassphraseErrors(ssh: Record<string, unknown>, errors: string[]): void {
+  if (!("passphrase" in ssh) || ssh.passphrase == null) return
+  const { passphrase } = ssh
+  if (typeof passphrase === "string") {
+    if (passphrase.length === 0)
+      errors.push("Property 'ssh.passphrase' must not be an empty string")
+  } else if (!isSecretHandle(passphrase)) {
+    errors.push(
+      "Invalid property 'ssh.passphrase' (expected string or a SecretHandle from secret.provider(…).deferred(…))"
+    )
+  }
+  if (ssh.privateKey == null) errors.push("ssh.passphrase requires ssh.privateKey")
+}
+
+/**
+ * Key-file settings: `privateKey` plus the settings that require it.
+ * @param ssh - The raw ssh block.
+ * @param errors - Collected validation errors.
+ */
+function collectKeyFileErrors(ssh: Record<string, unknown>, errors: string[]): void {
   collectOptionalStringErrors(ssh, "privateKey", errors)
   collectCertificateErrors(ssh, errors)
+  collectPassphraseErrors(ssh, errors)
+}
+
+function collectOptionalSshFieldErrors(ssh: Record<string, unknown>, errors: string[]): void {
+  collectKeyFileErrors(ssh, errors)
   collectOptionalStringErrors(ssh, "sudoPassword", errors)
   collectOptionalStringErrors(ssh, "expectedHostFingerprint", errors)
   collectOptionalStringErrors(ssh, "expectedHostPublicKey", errors)
@@ -199,6 +231,8 @@ function normalizeServerDefinitionSshError(error: string): string {
       "ssh.expectedHostFingerprint must not be an empty string",
     "Property 'ssh.expectedHostPublicKey' must not be an empty string":
       "ssh.expectedHostPublicKey must not be an empty string",
+    "Property 'ssh.passphrase' must not be an empty string":
+      "ssh.passphrase must not be an empty string",
     "Property 'ssh.ports' must not be empty": "ssh.ports must not be empty",
     "Property 'ssh.privateKey' must not be an empty string":
       "ssh.privateKey must not be an empty string",

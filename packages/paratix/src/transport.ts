@@ -10,6 +10,7 @@ export type TransportErrorCode =
   | "ENCRYPTED_KEY"
   | "HOST_KEY_REJECTED"
   | "INTERNAL"
+  | "KEY_DECRYPT_FAILED"
   | "PROTOCOL"
   | "SFTP_STATUS"
   | "TIMEOUT"
@@ -41,6 +42,11 @@ export type TransportConnectOptions = {
   certificate?: Buffer
   host: string
   hostCertificates?: boolean
+  /**
+   * Passphrase of an encrypted `privateKey`. Owned by the caller, which
+   * zero-fills it after the attempt; the adapter passes a per-attempt copy.
+   */
+  passphrase?: Buffer
   password?: string
   port: number
   privateKey?: Buffer | string
@@ -64,11 +70,30 @@ export type TransportSftpSession = {
   end: () => void
 }
 /**
+ * The client identity the server accepted, as the transport reports it after login.
+ * Internal only: it never reaches the public `getConnectionInfo()` type.
+ */
+export type TransportClientIdentity = {
+  /** `SHA256:` fingerprint of the accepted public key; the certified key for certificates. */
+  fingerprint?: string
+  /** Whether a raw key or a certificate authenticated the session. */
+  identityKind?: "certificate" | "key"
+  /** The authentication method, e.g. `agent`, `publickey` or `password`. */
+  method: string
+}
+
+/**
  * Optional handoff callbacks preserve same-tick stream collection when available.
  * Implementations may ignore them: consumers must also accept the Promise result,
  * deduplicate delivery, and observe buffered data and exit for late subscribers.
  */
 export type TransportConnection = {
+  /**
+   * The accepted client identity after a successful connect. Optional, so
+   * transports and fakes that cannot report it stay valid; callers treat a
+   * missing value as unknown.
+   */
+  clientIdentity?: () => TransportClientIdentity | undefined
   close: () => Promise<void>
   destroy: () => void
   exec: (

@@ -1,6 +1,6 @@
 # SSH-Anmeldeschlüssel in zwei Schritten rotieren
 
-**Planungsstatus:** Nicht umgesetzt
+**Planungsstatus:** Umgesetzt
 **Quelle:** effective-flow plan
 **Empfohlener Workflow:** Feature (`effective-flow build`)
 **Issue:** #315
@@ -105,7 +105,7 @@ entfernt. Fremde Schlüssel und Optionen bleiben erhalten, und die Ausgabe enth�
 - **Hostprüfung der Prüfverbindung:** Sie übernimmt Host, `strictHostKeyChecking` und die Pins der
   Server-Definition.
   - Zusätzlich pinnt sie die rohe Hostschlüssel-Bindung der Hauptsitzung (`pinnedHostKey ??
-    verifiedHostKey` in `ssh.ts`). Diese gibt es auch bei `strictHostKeyChecking: "no"` ohne Pins,
+verifiedHostKey` in `ssh.ts`). Diese gibt es auch bei `strictHostKeyChecking: "no"` ohne Pins,
     wo `verifiedHostPublicKey` fehlt. Die Prüfung ist also immer an denselben Host gebunden wie die
     Hauptsitzung. Sie schreibt keinen TOFU-Eintrag.
   - Sie nutzt **nur den Port, über den die Hauptverbindung verbunden ist**, mit genau einem Versuch:
@@ -169,6 +169,7 @@ entfernt. Fremde Schlüssel und Optionen bleiben erhalten, und die Ausgabe enth�
   - Sie erscheint höchstens einmal pro Modulinstanz und Verbindung, auch bei doppeltem `check` im
     Recipe.
   - Damit sie in Stufe 2 schützt, tragen beide `verifyLogin` in Stufe 2 ebenfalls `replaces`.
+
 - **Modus „nur Anmeldung“ für Konten mit erzwungenem Befehl** (Nutzerentscheidung): Bei
   `command=`, `ForceCommand` oder einer eingeschränkten Shell würde sshd statt `id -un` den
   erzwungenen Befehl ausführen.
@@ -266,34 +267,34 @@ entfernt. Fremde Schlüssel und Optionen bleiben erhalten, und die Ausgabe enth�
 
 ## Betroffene Dateien
 
-| Datei | Beschreibung |
-|---|---|
-| `packages/ssh-native/src/auth.rs` | Verschlüsselte Schlüssel mit Passphrase entschlüsseln. Falsche Passphrase nach fester Regel auf neuen Code abbilden. Fingerprint und Art der angemeldeten Identität ermitteln, auch der akzeptierten Agent-Identität. Rust-Unit-Tests. |
-| `packages/ssh-native/src/file_certificate.rs` | Passphrase beim Dekodieren des privaten Schlüssels zu einem Zertifikat. |
-| `packages/ssh-native/src/session.rs`, `src/connect.rs`, `src/error.rs`, `src/js.rs` | `passphrase` in den Verbindungsoptionen annehmen (als Puffer, nach Gebrauch genullt). Fingerprint und Art der Identität im Verbindungsergebnis. Fehlercode und Meldungstexte. |
-| `packages/ssh-native/index.d.ts`, `lib/connect.js`, `lib/validate.js`, `lib/errors.js` | Typ und Validierung für `passphrase` (nur zusammen mit `privateKey`). Neuer Fehlercode. Felder im Ergebnis. |
-| `packages/ssh-native/README.md` | Den Satz „verschlüsselte Dateien scheitern mit `ENCRYPTED_KEY`“ durch das neue Verhalten ersetzen. |
-| `packages/ssh-native/test/connect.test.mjs`, `test/errors.test.mjs`, `test/integration/lib/keys.mjs`, `test/integration/auth.test.mjs`, `test/integration/file-certificate.test.mjs` | Verschlüsselte P-384- und Ed25519-Fixtures. Tests für richtige, falsche und fehlende Passphrase sowie Zertifikat plus verschlüsselter Schlüssel. |
-| `packages/paratix/src/types.ts` | `SshConfig.passphrase` mit TSDoc (Empfehlung `deferred()` oder `process.env`). Den Hinweis bei `privateKey` („load encrypted keys into an agent“) anpassen. |
-| `packages/paratix/src/serverDefinitionValidation.ts` | `passphrase` nur zusammen mit `privateKey` zulassen. Eingabeform (String oder echter `SecretHandle`) prüfen. |
-| `packages/paratix/src/ssh.ts`, `src/transportNative.ts`, `src/transport.ts` | Passphrase pro Versuch als Puffer an die Anbindung und genullt aufräumen. String-Passphrase im Sink registrieren. Neuer Code in den Codes, die den ersten Versuch beenden. Internes Prüf-Hilfsmittel mit eigener Durchsetzung (ein Port, ein Versuch, ohne sudo-Verpackung, sudo-Passwort nur intern). Interne Verbindungsinfos und die Kennung „Passphrase konfiguriert“ über einen `globalThis`-Slot. |
-| `packages/paratix/src/modules/deferredSecret.ts`, `src/secretPrewarm.ts`, `src/secretSink.ts` | Handle-Registry über einen `globalThis`-Slot über beide Bundles teilen. `SecretHandle` aus `SshConfig.passphrase` vor dem Connect, aus `verifyLogin` bei der Anmeldung auflösen und registrieren. Generische Fehlermeldung verallgemeinern. |
-| `packages/paratix/src/modules/secret.ts` | TSDoc von `deferred()` verallgemeinern. `reference` als Label manueller deferred-Abfragen. |
-| `packages/paratix/src/runner.ts` | Die Passphrase der Server-Definition nach der Binding-Prüfung und vor `connectAndRegister` auflösen. |
-| `packages/paratix/src/modules/rsync.ts` | Bei gesetzter `SshConfig.passphrase` vor dem Start mit klarer Meldung abbrechen. |
-| `packages/paratix/src/modules/ssh.ts` | Neue Fabrik `ssh.verifyLogin`. `ssh.authorizedKeys` erhält `sameOptionsAs` und `allowOptionChange` mit Validierung beim Aufbau und TSDoc. |
-| `packages/paratix/src/modules/sshVerifyLogin.ts` (neu) | Ablauf der Prüfung: Blob- und `command=`-Erkennung, isolierte Verbindung, Fingerprint- und Kontovergleich, optionaler sudo-Test, Warnung vor Selbstaussperrung, Ergebnis-Cache, Fehlermeldungen. |
-| `packages/paratix/src/modules/sshAuthorizedKeysContent.ts`, `sshAuthorizedKeyOptions.ts`, `sshAuthorizedKeysHelpers.ts` | Optionsvergleich für `sameOptionsAs` im Planer, in `check`, `apply` und Dry-Run. Lesender Zugriff auf die Optionen eines Blobs für `verifyLogin`. |
-| `packages/paratix/src/modules/index.ts`, `src/index.ts` | Neue Typen exportieren. |
-| `packages/paratix/test/modules/ssh/09-ssh-verify-login.test.ts` (neu), `test/modules/ssh/10-ssh-authorizedkeys-same-options.test.ts` (neu) | Unit-Tests von `verifyLogin` und `sameOptionsAs` mit Transport-Fakes. |
-| `packages/paratix/test/ssh.test.ts`, `test/serverDefinitionValidation.test.ts`, `test/transportNative.test.ts`, `test/secretSink.test.ts`, `test/modules/rsync.test.ts`, Secret-Tests für `deferred()` | Passphrase-Durchreichung auch beim Reconnect, Validierung, Nullen der Puffer, Maskierung, `rsync`-Verhalten, Label der manuellen Abfrage. |
-| `packages/paratix/test/postbuild/cli.dist.test.ts` | Dist-Test: Ein Playbook mit `deferred()`-Passphrase und `ssh.verifyLogin` läuft über `dist/cli.js`. Der Handle löst ohne Interaktion auf, über einen `op`-Stub auf `PATH` oder `manual` mit Eingabe über stdin. |
-| `packages/paratix/test/integration/keyRotation.integration.test.ts` (neu), `test/integration/harness.ts`, `test/integration/certificateHarness.ts` (`createIntegrationAgent`) | Docker-Ende-zu-Ende-Test der Rotation von einer Agent-Identität auf einen passwortgeschützten ECDSA-P-384-Schlüssel. |
-| `docs/user-guide/key-rotation.md` (neu) | Anleitung: beide Stufen, Stufe pro Ziel, Pilot, Rückweg, Prüfung verwalteter Quellen (Bootstrap, Images/Snapshots, Restore). |
-| `docs/user-guide/README.md`, `migration.md`, `troubleshooting.md` | Unterstützte Authentifizierung mit Passphrase. Migrationshinweis, auch zum geänderten Label manueller deferred-Abfragen. Neuer Fehlercode. |
-| `packages/paratix/llm-guide.md`, `docs/module.md` | Referenz für `ssh.verifyLogin`, `sameOptionsAs` und `SshConfig.passphrase`. Anti-Pattern 16 und die Stellen zu verschlüsselten Schlüsseln (Abschnitt um L185, L813, L1336) anpassen. |
-| `docs/adr/0008-ssh-transport-russh-napi.md` | Nachtrag: Unterstützung verschlüsselter Schlüssel mit Passphrase. |
-| `cspell.json` | Neue Begriffe, falls cspell sie meldet. |
+| Datei                                                                                                                                                                                                  | Beschreibung                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/ssh-native/src/auth.rs`                                                                                                                                                                      | Verschlüsselte Schlüssel mit Passphrase entschlüsseln. Falsche Passphrase nach fester Regel auf neuen Code abbilden. Fingerprint und Art der angemeldeten Identität ermitteln, auch der akzeptierten Agent-Identität. Rust-Unit-Tests.                                                                                                                                                                  |
+| `packages/ssh-native/src/file_certificate.rs`                                                                                                                                                          | Passphrase beim Dekodieren des privaten Schlüssels zu einem Zertifikat.                                                                                                                                                                                                                                                                                                                                 |
+| `packages/ssh-native/src/session.rs`, `src/connect.rs`, `src/error.rs`, `src/js.rs`                                                                                                                    | `passphrase` in den Verbindungsoptionen annehmen (als Puffer, nach Gebrauch genullt). Fingerprint und Art der Identität im Verbindungsergebnis. Fehlercode und Meldungstexte.                                                                                                                                                                                                                           |
+| `packages/ssh-native/index.d.ts`, `lib/connect.js`, `lib/validate.js`, `lib/errors.js`                                                                                                                 | Typ und Validierung für `passphrase` (nur zusammen mit `privateKey`). Neuer Fehlercode. Felder im Ergebnis.                                                                                                                                                                                                                                                                                             |
+| `packages/ssh-native/README.md`                                                                                                                                                                        | Den Satz „verschlüsselte Dateien scheitern mit `ENCRYPTED_KEY`“ durch das neue Verhalten ersetzen.                                                                                                                                                                                                                                                                                                      |
+| `packages/ssh-native/test/connect.test.mjs`, `test/errors.test.mjs`, `test/integration/lib/keys.mjs`, `test/integration/auth.test.mjs`, `test/integration/file-certificate.test.mjs`                   | Verschlüsselte P-384- und Ed25519-Fixtures. Tests für richtige, falsche und fehlende Passphrase sowie Zertifikat plus verschlüsselter Schlüssel.                                                                                                                                                                                                                                                        |
+| `packages/paratix/src/types.ts`                                                                                                                                                                        | `SshConfig.passphrase` mit TSDoc (Empfehlung `deferred()` oder `process.env`). Den Hinweis bei `privateKey` („load encrypted keys into an agent“) anpassen.                                                                                                                                                                                                                                             |
+| `packages/paratix/src/serverDefinitionValidation.ts`                                                                                                                                                   | `passphrase` nur zusammen mit `privateKey` zulassen. Eingabeform (String oder echter `SecretHandle`) prüfen.                                                                                                                                                                                                                                                                                            |
+| `packages/paratix/src/ssh.ts`, `src/transportNative.ts`, `src/transport.ts`                                                                                                                            | Passphrase pro Versuch als Puffer an die Anbindung und genullt aufräumen. String-Passphrase im Sink registrieren. Neuer Code in den Codes, die den ersten Versuch beenden. Internes Prüf-Hilfsmittel mit eigener Durchsetzung (ein Port, ein Versuch, ohne sudo-Verpackung, sudo-Passwort nur intern). Interne Verbindungsinfos und die Kennung „Passphrase konfiguriert“ über einen `globalThis`-Slot. |
+| `packages/paratix/src/modules/deferredSecret.ts`, `src/secretPrewarm.ts`, `src/secretSink.ts`                                                                                                          | Handle-Registry über einen `globalThis`-Slot über beide Bundles teilen. `SecretHandle` aus `SshConfig.passphrase` vor dem Connect, aus `verifyLogin` bei der Anmeldung auflösen und registrieren. Generische Fehlermeldung verallgemeinern.                                                                                                                                                             |
+| `packages/paratix/src/modules/secret.ts`                                                                                                                                                               | TSDoc von `deferred()` verallgemeinern. `reference` als Label manueller deferred-Abfragen.                                                                                                                                                                                                                                                                                                              |
+| `packages/paratix/src/runner.ts`                                                                                                                                                                       | Die Passphrase der Server-Definition nach der Binding-Prüfung und vor `connectAndRegister` auflösen.                                                                                                                                                                                                                                                                                                    |
+| `packages/paratix/src/modules/rsync.ts`                                                                                                                                                                | Bei gesetzter `SshConfig.passphrase` vor dem Start mit klarer Meldung abbrechen.                                                                                                                                                                                                                                                                                                                        |
+| `packages/paratix/src/modules/ssh.ts`                                                                                                                                                                  | Neue Fabrik `ssh.verifyLogin`. `ssh.authorizedKeys` erhält `sameOptionsAs` und `allowOptionChange` mit Validierung beim Aufbau und TSDoc.                                                                                                                                                                                                                                                               |
+| `packages/paratix/src/modules/sshVerifyLogin.ts` (neu)                                                                                                                                                 | Ablauf der Prüfung: Blob- und `command=`-Erkennung, isolierte Verbindung, Fingerprint- und Kontovergleich, optionaler sudo-Test, Warnung vor Selbstaussperrung, Ergebnis-Cache, Fehlermeldungen.                                                                                                                                                                                                        |
+| `packages/paratix/src/modules/sshAuthorizedKeysContent.ts`, `sshAuthorizedKeyOptions.ts`, `sshAuthorizedKeysHelpers.ts`                                                                                | Optionsvergleich für `sameOptionsAs` im Planer, in `check`, `apply` und Dry-Run. Lesender Zugriff auf die Optionen eines Blobs für `verifyLogin`.                                                                                                                                                                                                                                                       |
+| `packages/paratix/src/modules/index.ts`, `src/index.ts`                                                                                                                                                | Neue Typen exportieren.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `packages/paratix/test/modules/ssh/09-ssh-verify-login.test.ts` (neu), `test/modules/ssh/10-ssh-authorizedkeys-same-options.test.ts` (neu)                                                             | Unit-Tests von `verifyLogin` und `sameOptionsAs` mit Transport-Fakes.                                                                                                                                                                                                                                                                                                                                   |
+| `packages/paratix/test/ssh.test.ts`, `test/serverDefinitionValidation.test.ts`, `test/transportNative.test.ts`, `test/secretSink.test.ts`, `test/modules/rsync.test.ts`, Secret-Tests für `deferred()` | Passphrase-Durchreichung auch beim Reconnect, Validierung, Nullen der Puffer, Maskierung, `rsync`-Verhalten, Label der manuellen Abfrage.                                                                                                                                                                                                                                                               |
+| `packages/paratix/test/postbuild/cli.dist.test.ts`                                                                                                                                                     | Dist-Test: Ein Playbook mit `deferred()`-Passphrase und `ssh.verifyLogin` läuft über `dist/cli.js`. Der Handle löst ohne Interaktion auf, über einen `op`-Stub auf `PATH` oder `manual` mit Eingabe über stdin.                                                                                                                                                                                         |
+| `packages/paratix/test/integration/keyRotation.integration.test.ts` (neu), `test/integration/harness.ts`, `test/integration/certificateHarness.ts` (`createIntegrationAgent`)                          | Docker-Ende-zu-Ende-Test der Rotation von einer Agent-Identität auf einen passwortgeschützten ECDSA-P-384-Schlüssel.                                                                                                                                                                                                                                                                                    |
+| `docs/user-guide/key-rotation.md` (neu)                                                                                                                                                                | Anleitung: beide Stufen, Stufe pro Ziel, Pilot, Rückweg, Prüfung verwalteter Quellen (Bootstrap, Images/Snapshots, Restore).                                                                                                                                                                                                                                                                            |
+| `docs/user-guide/README.md`, `migration.md`, `troubleshooting.md`                                                                                                                                      | Unterstützte Authentifizierung mit Passphrase. Migrationshinweis, auch zum geänderten Label manueller deferred-Abfragen. Neuer Fehlercode.                                                                                                                                                                                                                                                              |
+| `packages/paratix/llm-guide.md`, `docs/module.md`                                                                                                                                                      | Referenz für `ssh.verifyLogin`, `sameOptionsAs` und `SshConfig.passphrase`. Anti-Pattern 16 und die Stellen zu verschlüsselten Schlüsseln (Abschnitt um L185, L813, L1336) anpassen.                                                                                                                                                                                                                    |
+| `docs/adr/0008-ssh-transport-russh-napi.md`                                                                                                                                                            | Nachtrag: Unterstützung verschlüsselter Schlüssel mit Passphrase.                                                                                                                                                                                                                                                                                                                                       |
+| `cspell.json`                                                                                                                                                                                          | Neue Begriffe, falls cspell sie meldet.                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Implementierungsdetails
 
@@ -355,6 +356,7 @@ Sie können in dieser Reihenfolge als getrennte Commits oder PRs geliefert werde
    keinen Befehl. Bei `sudo` setzt sie das im Lauf bekannte Passwort selbst ein. Sie liefert
    Fingerprint und Art der Identität und wird in `finally` geschlossen. Die Hauptverbindung bleibt
    unberührt.
+
 7. **Modul `ssh.verifyLogin`.** Signaturentwurf:
    `ssh.verifyLogin(user, { publicKey, privateKey, passphrase?, replaces?, sudo?, loginOnly? })`.
    - **Beim Aufbau** wird validiert:
@@ -365,6 +367,7 @@ Sie können in dieser Reihenfolge als getrennte Commits oder PRs geliefert werde
      - `loginOnly` und `sudo: true` sind nicht zugleich gesetzt.
 
      Unbekannte Einstellungen werden abgelehnt.
+
    - **Lesen:** Über die Hauptverbindung liest das Modul die `authorized_keys` des Kontos, nur
      lesend und mit den vorhandenen Konto- und Symlink-Prüfungen. Fehlt der neue Blob, gilt die
      Modulsemantik (`needs-apply`, keine Anmeldung).
@@ -407,6 +410,7 @@ Sie können in dieser Reihenfolge als getrennte Commits oder PRs geliefert werde
 
        Steht `new` vor `old`, sieht der Optionsschutz die alte Zeile, wie sie auf dem Host steht,
        bevor eine abweichend deklarierte alte Zeile sie umschreiben könnte.
+
      - **Stufe 2:**
        1. `authorizedKeys(new, …)` unverändert, also weiter mit `sameOptionsAs` und gegebenenfalls
           `allowOptionChange`;
@@ -416,6 +420,7 @@ Sie können in dieser Reihenfolge als getrennte Commits oder PRs geliefert werde
 
        Nach Abschluss aller Ziele dürfen `sameOptionsAs` und die Deklaration des alten Schlüssels
        entfallen.
+
      - **Stufe pro Ziel,** z. B. über getrennte Server-Definitionen oder eine Stufenvariable pro
        Host. Die Anleitung warnt ausdrücklich: Ein Ziel in Stufe 2 darf nicht mehr mit dem Stand
        von Stufe 1 angewendet werden, sonst setzt der Lauf den alten Schlüssel wieder ein. Das gilt
@@ -515,33 +520,33 @@ Die Erweiterungen sind abwärtskompatibel. Es ändern sich nur diese Verhaltensw
 ## Akzeptanzkriterien
 
 - [ ] Eine verschlüsselte OpenSSH-Schlüsseldatei (Ed25519 und ECDSA P-384) meldet sich mit
-  `SshConfig.passphrase` an, auch mit Zertifikat und auch beim Reconnect.
+      `SshConfig.passphrase` an, auch mit Zertifikat und auch beim Reconnect.
   - Ohne Passphrase scheitert sie mit `ENCRYPTED_KEY`, dessen Meldung auf `passphrase` hinweist.
   - Mit falscher Passphrase scheitert sie mit dem neuen Code.
   - Beides jeweils ohne weitere Ports und ohne Wiederholung.
 - [ ] `passphrase` akzeptiert einen String und einen `SecretHandle` aus `deferred()` für `manual`
-  und `1password`.
+      und `1password`.
   - Die Auflösung geschieht vor dem ersten Connect und nach der Laufzeit-Prüfung der Anbindung.
   - `passphrase` ohne `privateKey` wird bei der Validierung abgelehnt.
   - Die manuelle Abfrage zeigt die `reference` als Label.
 - [ ] Ein Dist-Test über `dist/cli.js` belegt: Ein Playbook mit `SshConfig.passphrase` als
-  `deferred()`-Handle und mit `ssh.verifyLogin` läuft über die Bundle-Grenze.
+      `deferred()`-Handle und mit `ssh.verifyLogin` läuft über die Bundle-Grenze.
 - [ ] `ssh.authorizedKeys(new, { options, sameOptionsAs: old })` verweigert das Schreiben in
-  `check`, `apply` und Dry-Run, wenn die deklarierten Optionen von der Zeile des alten Blobs auf dem
-  Host abweichen.
+      `check`, `apply` und Dry-Run, wenn die deklarierten Optionen von der Zeile des alten Blobs auf dem
+      Host abweichen.
   - Der Vergleich ist unabhängig von der Reihenfolge und ignoriert die Schreibweise der Namen.
   - Ein nicht lesbarer Optionsblock und mehrere Optionsvarianten führen ebenfalls zum Abbruch.
   - `allowOptionChange: true` hebt den Abbruch auf.
   - Ohne alten Blob ist der Schutz inaktiv, ohne `sameOptionsAs` bleibt das Verhalten unverändert.
 - [ ] `ssh.verifyLogin` meldet sich in einer frischen Verbindung ausschließlich mit der angegebenen
-  Schlüsseldatei an.
+      Schlüsseldatei an.
   - Ein Unit-Test belegt, dass die Transport-Optionen weder `agent`, `agentForward`, `password` noch
     `certificate` enthalten.
   - Ein Integrationstest belegt: Ist der Blob von `publicKey` eingetragen, zeigt `privateKey` aber
     auf eine nicht autorisierte Datei, scheitert die Prüfung mit „Anmeldung abgelehnt“. Das gilt,
     obwohl der alte, autorisierte Schlüssel im Agent geladen ist.
 - [ ] Die Prüfverbindung nutzt die Hostprüfung der Server-Definition plus die rohe
-  Hostschlüssel-Bindung der Hauptsitzung, nur den verbundenen Port und genau einen Versuch.
+      Hostschlüssel-Bindung der Hauptsitzung, nur den verbundenen Port und genau einen Versuch.
   - Ein abweichender Hostschlüssel lässt die Prüfung scheitern, auch bei
     `strictHostKeyChecking: "no"` ohne Pins.
   - Eine abgelehnte Anmeldung erzeugt pro Ausführung genau einen Anmeldeversuch, auch innerhalb
@@ -554,33 +559,34 @@ Die Erweiterungen sind abwärtskompatibel. Es ändern sich nur diese Verhaltensw
   - wenn `sudo: true` gesetzt ist und der sudo-Test scheitert.
 
   Für ein Nicht-Root-Konto liefert `id -un` den Kontonamen ohne sudo-Rückfrage.
+
 - [ ] Trägt die neue Zeile `command=`, bricht `ssh.verifyLogin` ohne `loginOnly` vor der Anmeldung
-  ab. Mit `loginOnly: true` meldet es sich an, prüft den Fingerprint und führt keinen Befehl aus.
-  `loginOnly` zusammen mit `sudo: true` wird beim Aufbau abgelehnt.
+      ab. Mit `loginOnly: true` meldet es sich an, prüft den Fingerprint und führt keinen Befehl aus.
+      `loginOnly` zusammen mit `sudo: true` wird beim Aufbau abgelehnt.
 - [ ] `sudo: true` für ein anderes Konto als `SshConfig.user` bricht vor der Anmeldung ab. Für
-  `SshConfig.user` läuft der Test mit dem im Lauf bekannten sudo-Passwort (konfiguriert oder
-  bereits eingegeben) über stdin, sonst mit `sudo -n`, jeweils ohne Rückfrage. Das Passwort ist für
-  Modulcode nicht erreichbar.
+      `SshConfig.user` läuft der Test mit dem im Lauf bekannten sudo-Passwort (konfiguriert oder
+      bereits eingegeben) über stdin, sonst mit `sudo -n`, jeweils ohne Rückfrage. Das Passwort ist für
+      Modulcode nicht erreichbar.
 - [ ] `ssh.verifyLogin` gibt eine maskierte Warnzeile auf stderr aus, höchstens einmal pro Instanz
-  und Verbindung, und läuft weiter. Bedingungen: Die Hauptverbindung meldet sich als `user` mit
-  einem rohen Schlüssel an (auch per Agent), dessen Fingerprint gleich dem von `replaces` ist.
+      und Verbindung, und läuft weiter. Bedingungen: Die Hauptverbindung meldet sich als `user` mit
+      einem rohen Schlüssel an (auch per Agent), dessen Fingerprint gleich dem von `replaces` ist.
   - Bei anderem Konto, bei Zertifikatsanmeldung und nach der Umstellung der Hauptverbindung auf den
     neuen Schlüssel erscheint sie nicht.
 - [ ] Bei gesetzter `SshConfig.passphrase` bricht `rsync` vor dem Start lokaler Prozesse ab. Die
-  Meldung nennt als Alternativen einen unverschlüsselten Deploy-Schlüssel oder den Agent ohne
-  `privateKey`/`passphrase` in `SshConfig`.
+      Meldung nennt als Alternativen einen unverschlüsselten Deploy-Schlüssel oder den Agent ohne
+      `privateKey`/`passphrase` in `SshConfig`.
 - [ ] Ein Recipe der Form `verifyLogin` → `authorizedKeys(old, absent)` → `verifyLogin` entfernt den
-  alten Eintrag nicht, wenn die erste Prüfung scheitert. Fremde Schlüssel und ihre Optionen bleiben
-  in beiden Stufen byte-gleich erhalten.
+      alten Eintrag nicht, wenn die erste Prüfung scheitert. Fremde Schlüssel und ihre Optionen bleiben
+      in beiden Stufen byte-gleich erhalten.
 - [ ] Beide Stufen sind pro Ziel wiederholbar. Ein zweiter Lauf meldet für alle Module `ok` und
-  erzeugt keine doppelten Einträge. Ein Dry-Run von Stufe 1 vor dem Eintragen meldet `verifyLogin`
-  als `skipped`, nicht als Fehler.
+      erzeugt keine doppelten Einträge. Ein Dry-Run von Stufe 1 vor dem Eintragen meldet `verifyLogin`
+      als `skipped`, nicht als Fehler.
 - [ ] Der Modulname zeigt Konto, den neuen Fingerprint und bei `replaces` den alten Fingerprint.
-  Fehlermeldungen nennen zusätzlich Host und Port. Ein Test mit Passphrasen ab 8 Zeichen, als
-  String und als Handle, prüft: Ausgabe und Fehlermeldungen enthalten weder Passphrase noch
-  privates Schlüsselmaterial.
+      Fehlermeldungen nennen zusätzlich Host und Port. Ein Test mit Passphrasen ab 8 Zeichen, als
+      String und als Handle, prüft: Ausgabe und Fehlermeldungen enthalten weder Passphrase noch
+      privates Schlüsselmaterial.
 - [ ] Ein Docker-Integrationstest deckt den Wechsel von einer Agent-Identität zu einem
-  passwortgeschützten lokalen ECDSA-P-384-Schlüssel ab:
+      passwortgeschützten lokalen ECDSA-P-384-Schlüssel ab:
   - Stufe 1;
   - Abbruch bei abweichend deklarierten Optionen, bevor eine Zeile geschrieben wird;
   - Umstellung der Server-Definition auf den neuen Schlüssel mit `passphrase`;
@@ -598,6 +604,7 @@ Die Erweiterungen sind abwärtskompatibel. Es ändern sich nur diese Verhaltensw
 
   Außerdem sind angepasst: `llm-guide.md` (inklusive Anti-Pattern 16), `docs/module.md`, die
   User-Guide-Seiten `README`, `migration` und `troubleshooting`, die ssh-native-README und ADR 0008.
+
 - [ ] Nach `pnpm build` laufen gegen einen erreichbaren Docker-Daemon grün:
   - `pnpm agent:check`, mit Rust-Check, weil `packages/ssh-native/src` geändert ist;
   - `pnpm --filter paratix test:dist`;
@@ -686,15 +693,15 @@ Die Erweiterungen sind abwärtskompatibel. Es ändern sich nur diese Verhaltensw
 
 ### Zusammenfassung
 
-| Bereich | Kritisch | Wichtig | Hinweis |
-|---|---:|---:|---:|
-| Architektur | 0 | 0 | 1 |
-| Sicherheit | 0 | 1 | 1 |
-| Datenschutz | 0 | 0 | 1 |
-| Fehlerfälle | 0 | 1 | 2 |
-| Testbarkeit | 0 | 1 | 0 |
-| Umfang | 0 | 1 | 0 |
-| Wartbarkeit | 0 | 0 | 1 |
+| Bereich     | Kritisch | Wichtig | Hinweis |
+| ----------- | -------: | ------: | ------: |
+| Architektur |        0 |       0 |       1 |
+| Sicherheit  |        0 |       1 |       1 |
+| Datenschutz |        0 |       0 |       1 |
+| Fehlerfälle |        0 |       1 |       2 |
+| Testbarkeit |        0 |       1 |       0 |
+| Umfang      |        0 |       1 |       0 |
+| Wartbarkeit |        0 |       0 |       1 |
 
 ### Befunde
 
@@ -748,15 +755,15 @@ Ergebnis damals: Überarbeitung nötig
 
 #### Zusammenfassung
 
-| Bereich | Kritisch | Wichtig | Hinweis |
-|---|---:|---:|---:|
-| Architektur | 1 | 1 | 2 |
-| Sicherheit | 0 | 3 | 1 |
-| Datenschutz | 0 | 0 | 1 |
-| Fehlerfälle | 0 | 2 | 2 |
-| Testbarkeit | 0 | 0 | 3 |
-| Umfang | 0 | 0 | 0 |
-| Wartbarkeit | 0 | 0 | 2 |
+| Bereich     | Kritisch | Wichtig | Hinweis |
+| ----------- | -------: | ------: | ------: |
+| Architektur |        1 |       1 |       2 |
+| Sicherheit  |        0 |       3 |       1 |
+| Datenschutz |        0 |       0 |       1 |
+| Fehlerfälle |        0 |       2 |       2 |
+| Testbarkeit |        0 |       0 |       3 |
+| Umfang      |        0 |       0 |       0 |
+| Wartbarkeit |        0 |       0 |       2 |
 
 #### Befunde
 
@@ -799,3 +806,78 @@ eingearbeitet. Dieser eine betraf die schwächere neue Zeile vor dem Abgleich un
 ## Offene Punkte
 
 - Keine offenen Punkte.
+
+## Workflow-Abschluss
+
+**Datum:** 2026-12-17
+**Workflow:** `effective-flow apply` → `effective-flow build` (Quality)
+
+### Anforderung
+
+Issue #315: SSH-Anmeldeschlüssel in zwei Schritten rotieren. Verschlüsselte Schlüsseldateien
+melden sich mit `ssh.passphrase` an (String oder `deferred()`-Handle, etwa aus 1Password).
+`ssh.verifyLogin` prüft die Anmeldung mit dem neuen Schlüssel über eine isolierte Verbindung.
+`ssh.authorizedKeys` schützt mit `sameOptionsAs` die Optionen der alten Zeile.
+
+### Architekturentscheidungen
+
+- `@paratix/ssh-native`: `ConnectOptions.passphrase` (Buffer, nach Gebrauch genullt), neuer
+  Fehlercode `KEY_DECRYPT_FAILED`, `AuthInfo.publicKeyFingerprint`. Das Dekodieren und
+  Entschlüsseln des Schlüssels läuft als Preflight vor TCP auf dem Blocking-Pool von tokio und ist
+  per `AbortSignal` abbrechbar; `readyTimeout` umfasst nur noch den Netzwerkteil.
+- Verschlüsseltes Legacy-PEM außer RSA mit AES-128-CBC wird vor jedem Passphrase-Versuch mit
+  `UNSUPPORTED_KEY` (`encrypted-pem`) abgelehnt.
+- Paratix: Die Passphrase wird nach der Laufzeit-Prüfung der nativen Anbindung aufgelöst und
+  lauf-bezogen maskiert. Die gemeinsamen `globalThis`-Slots
+  `paratix.deferredSecret.registry` und `paratix.ssh.internalAccess` (je Version 1) verbinden
+  die Bundles `dist/cli.js` und `dist/index.js`.
+- `ssh.verifyLogin` führt auf der isolierten Verbindung erst dann Befehle aus und sendet das
+  sudo-Passwort erst dann, wenn der erwartete Fingerprint und das erwartete Konto bestätigt sind.
+- Abweichungen vom Plan (im Review als akzeptabel bewertet): Der Hinweis auf den inaktiven
+  Schutz steht im Ergebnisdetail statt im Modulnamen; bei abweichenden Optionen meldet `check`
+  `needs-apply`, Dry-Run und `apply` scheitern vor dem Schreiben; `allowOptionChange` überspringt
+  den ganzen Vergleich; `verifyLogin` wirft in `apply`.
+
+### Betroffene Dateien
+
+68 Dateien (Rust und JS in `packages/ssh-native`, Quellen und Tests in `packages/paratix`,
+Dokumentation in `docs/user-guide/` mit der neuen `key-rotation.md`, `docs/module.md`,
+`packages/paratix/llm-guide.md`, Nachtrag zu ADR 0008, `cspell.json`). Neue Quellen unter
+anderem `sshInternalAccess.ts`, `sshIsolatedLogin.ts`, `modules/sshVerifyLogin.ts`,
+`modules/sshVerifyLoginSpec.ts`, `modules/rsyncPassphraseGuard.ts`,
+`modules/sshAuthorizedKeysDryRun.ts`, `modules/sshAuthorizedKeysReadOnly.ts` und
+`packages/ssh-native/src/auth_tests.rs`.
+
+### Testergebnisse
+
+- Vollständiger Lauf von `pnpm agent:check` in Phase 5 (vor den Review-Korrekturen): Format,
+  Lint, Typecheck, Build, `rust:check` und die Tests von `ssh-native` und `create-paratix` grün.
+  In `paratix test:unit` scheiterten nur vier Tests, die auf `main` (7423624f) in derselben
+  Runner-Umgebung genauso scheitern (Container ohne `setresuid` und ohne C.UTF-8-Locale):
+  drei in `08-ssh-authorizedkeys-local-shell`, einer in `archiveTarListing.shell.smoke`.
+- Spätere Korrekturen gezielt geprüft: `format:check`, `lint`, `typecheck`, `rust:check`
+  (39 Rust-Tests), `pnpm build`, `ssh-native`-Tests 133/133, betroffene `paratix`-Tests
+  (2926 bestanden, nur die drei bekannten Fehler aus `08-…`), `paratix test:dist` 26/26.
+- Docker-Integrationssuiten lokal nicht ausführbar (`SKIPPED (environment: docker-daemon)`);
+  sie laufen im CI-Job „Integration Check“ des Pull Requests.
+
+### Ausstehende Kriterien nach dem Merge
+
+- Keine.
+
+## Review-Befunde
+
+**Datum:** 2026-12-17
+**Reviewer:** Rust-Reviewer, Node.js-Reviewer
+
+### Zusammenfassung
+
+| Status                  | Anzahl |
+| ----------------------- | -----: |
+| Behoben                 |     12 |
+| Offen / Nicht umgesetzt |      0 |
+
+Drei weitere Hinweise aus der Nachprüfung wurden als unterhalb der Schwelle geschlossen
+(optionale Härtung ohne konkreten Schaden): Maskierung von Fehlern, die nach dem Ende des Laufs
+ausgegeben werden; Preflight ohne `readyTimeout`-Grenze (dokumentiert); fehlender Test für einen
+Abbruch während des Preflights.

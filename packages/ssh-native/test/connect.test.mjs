@@ -5,6 +5,7 @@ import { finished } from "node:stream/promises"
 import { after, before, describe, it } from "node:test"
 
 import { binding, collect, connectWithKey, delay, trustServer } from "./helpers/binding.mjs"
+import { sshFingerprint } from "./helpers/fingerprint.mjs"
 import { clientKey, startServer, TEST_PASSWORD, TEST_USER } from "./helpers/server.mjs"
 
 /**
@@ -77,6 +78,7 @@ describe("connect", () => {
           attempts: 1,
           identityKind: "key",
           method: "publickey",
+          publicKeyFingerprint: sshFingerprint(pair.publicKey.blob),
         })
         const channel = await session.exec("exit 7")
         const [stdout, stderr, exit] = await Promise.all([
@@ -99,6 +101,9 @@ describe("connect", () => {
       trustServer(server)
     )
     assert.equal(session.authInfo.method, "password")
+    // No key identity for a password login (keyboard-interactive: integration suite).
+    assert.equal(session.authInfo.publicKeyFingerprint, undefined)
+    assert.equal(session.authInfo.identityKind, undefined)
     await session.close()
     assert.equal(session.closed, true)
   })

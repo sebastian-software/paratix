@@ -9,7 +9,7 @@ use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::{certificate::CertType, Certificate, Signature};
 use russh::keys::{HashAlg, PrivateKey};
 
-use crate::auth::decode_key_bytes;
+use crate::auth::{decode_key_bytes, KeyFile};
 use crate::error::{BindingError, BindingResult, Code};
 use crate::secret::SecretBytes;
 
@@ -27,9 +27,10 @@ fn certificate_error(detail: &str) -> BindingError {
 }
 
 impl FileCertificate {
-    pub fn prepare(key: SecretBytes, bytes: SecretBytes) -> BindingResult<Self> {
+    pub fn prepare(key: KeyFile, bytes: SecretBytes) -> BindingResult<Self> {
         // Keep encrypted/unsupported key diagnostics unchanged, even when a
-        // certificate is supplied alongside the key.
+        // certificate is supplied alongside the key. The passphrase decrypts
+        // an encrypted key here exactly as on the plain key path.
         let key = decode_key_bytes(key)?;
         let text =
             std::str::from_utf8(&bytes).map_err(|_| certificate_error("certificate-invalid"))?;

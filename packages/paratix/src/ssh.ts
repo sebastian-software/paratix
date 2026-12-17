@@ -10,7 +10,13 @@ import { join, posix } from "node:path"
 import { pipeline } from "node:stream/promises"
 
 import type { HostVerificationEvidence } from "./hostCertificates.js"
-import type { Transport, TransportConnection, TransportExecChannel } from "./transport.js"
+import type { IsolatedLoginOutcome, SshInternalConnectionInfo } from "./sshInternalAccess.js"
+import type {
+  Transport,
+  TransportClientIdentity,
+  TransportConnection,
+  TransportExecChannel,
+} from "./transport.js"
 import type { ExecOptions, ExecResult, SshConfig, SshConnection } from "./types.js"
 
 import {
@@ -23,6 +29,7 @@ import {
 } from "./knownHosts.js"
 import {
   getRegisteredSecrets,
+  registerRunScopedSecret,
   registerSecret,
   unregisterSecret,
   withRegisteredSecrets,
@@ -41,6 +48,8 @@ import {
   shellQuote,
   validateMode,
 } from "./sshHelpers.js"
+import { registerSshConnectionInternals } from "./sshInternalAccess.js"
+import { runIsolatedLogin } from "./sshIsolatedLogin.js"
 import { promptTerminal } from "./terminal.js"
 import { TransportError, unwrapTransportError } from "./transport.js"
 import { createNativeTransport } from "./transportNative.js"
@@ -298,16 +307,34 @@ type ConnectOptions = { reconnectDeadline?: number } & PromptOptions
 type TryConnectOnPortsOptions = {
   agent?: string
   certificate?: Buffer
+  passphrase?: Buffer
   password?: string
   privateKey?: Buffer | string
   reconnectDeadline?: number
 }
 type ConnectFailure = { error: unknown; port: number }
 
+/**
+ * Accept only an already resolved passphrase. The runner resolves a
+ * `deferred()` handle after the native binding check and before it constructs
+ * the connection, so a handle here is a programming error.
+ *
+ * @param passphrase - The configured passphrase.
+ * @returns The passphrase string, or `undefined` when none is configured.
+ */
+function requireResolvedPassphrase(passphrase: SshConfig["passphrase"]): string | undefined {
+  if (passphrase == null) return undefined
+  if (typeof passphrase !== "string") {
+    throw new TypeError("ssh.passphrase must be resolved before the SSH connection is created")
+  }
+  return passphrase
+}
+
 function isPermanentKeyError(error: unknown): error is TransportError {
   return (
     error instanceof TransportError &&
     (error.transportCode === "ENCRYPTED_KEY" ||
+      error.transportCode === "KEY_DECRYPT_FAILED" ||
       error.transportCode === "UNSUPPORTED_KEY" ||
       (error.transportCode === "AUTH_FAILED" && isPermanentCertificateDetail(error.cause)))
   )
@@ -494,6 +521,8 @@ export class SshConnectionImpl implements SshConnection {
    */
   private cachedSudoPassword: Buffer | null = null
   private client: null | TransportConnection = null
+  /** The client identity the server accepted for the current session, when reported. */
+  private clientIdentity: TransportClientIdentity | undefined
   private readonly clientLifecycleListeners = new WeakMap<
     TransportConnection,
     ClientLifecycleListeners
@@ -532,6 +561,12 @@ export class SshConnectionImpl implements SshConnection {
   private readonly hostKeyCache: HostKeyCache = createHostKeyCache()
   private hostVerificationEvidence: HostVerificationEvidence | undefined
   private lastConnectFailure: ConnectFailure | undefined
+  /**
+   * Resolved passphrase of an encrypted `privateKey`, bound to this run's
+   * connection. Every connect (initial and reconnect) derives a fresh Buffer
+   * from it and zero-fills that Buffer once the attempts settle.
+   */
+  private readonly passphrase: string | undefined
   /**
    * Tracks whether the remote host accepts passwordless sudo for the configured
    * user. Set to `true` after a successful `sudo -n true` probe (see
@@ -589,6 +624,18 @@ export class SshConnectionImpl implements SshConnection {
     if (config.sudoPassword != null) {
       registerSecret(config.sudoPassword)
     }
+    this.passphrase = requireResolvedPassphrase(config.passphrase)
+    // The run-bound passphrase is masked for the rest of the run; the sink
+    // ignores values shorter than 8 characters, so messages never carry it.
+    // Unlike the sudo password it never rotates, so the run scope releases the
+    // registration when the run ends; without a run scope (direct use of the
+    // connection) it stays registered process-wide, like before.
+    if (this.passphrase != null) registerRunScopedSecret(this.passphrase)
+    registerSshConnectionInternals(this, {
+      connectionInfo: () => this.internalConnectionInfo(),
+      passphraseConfigured: this.passphrase != null,
+      verifyIsolatedLogin: async (request) => this.verifyIsolatedLogin(request),
+    })
   }
 
   public addPort(port: number): boolean {
@@ -1571,6 +1618,9 @@ sha256sum -- ${shellQuote(remotePath)} 2>/dev/null || printf 'paratix-hash-faile
     // eslint-disable-next-line security/detect-non-literal-fs-filename
     const privateKey = await readFile(expandHomePath(privateKeyPath))
     let certificate: Buffer | undefined
+    // The passphrase Buffer is derived per connect, like the key buffer, and
+    // the adapter copies it again for each port attempt.
+    const passphrase = this.passphrase == null ? undefined : Buffer.from(this.passphrase, "utf8")
     // R-0000521: the native adapter copies the key for each attempt. The
     // caller-owned original is no longer needed once all attempts settle.
     try {
@@ -1581,6 +1631,7 @@ sha256sum -- ${shellQuote(remotePath)} 2>/dev/null || printf 'paratix-hash-faile
       if (
         await this.tryConnectOnPorts({
           certificate,
+          passphrase,
           privateKey,
           reconnectDeadline: options?.reconnectDeadline,
         })
@@ -1592,8 +1643,7 @@ sha256sum -- ${shellQuote(remotePath)} 2>/dev/null || printf 'paratix-hash-faile
         `Failed to connect to ${this.runtime.host} on ports: ${this.runtime.ports.join(", ")}`
       )
     } finally {
-      privateKey.fill(0)
-      certificate?.fill(0)
+      for (const secret of [privateKey, certificate, passphrase]) secret?.fill(0)
     }
   }
 
@@ -2244,6 +2294,21 @@ trap - EXIT
     }
   }
 
+  /**
+   * Internal facts about the main session for `ssh.verifyLogin`; never part
+   * of the public `getConnectionInfo()` type.
+   *
+   * @returns The account and the accepted client identity, when reported.
+   */
+  private internalConnectionInfo(): SshInternalConnectionInfo {
+    const identity = this.clientIdentity
+    return {
+      account: this.config.user,
+      ...(identity?.fingerprint === undefined ? {} : { clientFingerprint: identity.fingerprint }),
+      ...(identity?.identityKind === undefined ? {} : { identityKind: identity.identityKind }),
+    }
+  }
+
   private invalidateSudoReadiness(): void {
     this.sudoReady = false
     this.credentialCachePrimed = false
@@ -2318,6 +2383,7 @@ trap - EXIT
         certificate: options.certificate,
         host: this.runtime.host,
         hostCertificates: verifier.hostCertificates,
+        passphrase: options.passphrase,
         password: options.password,
         port,
         privateKey: options.privateKey,
@@ -2397,6 +2463,7 @@ trap - EXIT
     })
     this.clientLifecycleListeners.set(client, unsubscribe)
     this.client = client
+    this.clientIdentity = client.clientIdentity?.()
     this.connectedPort = port
   }
 
@@ -2443,6 +2510,7 @@ trap - EXIT
    *   cached probe failure from the previous host.
    */
   private resetTransportDerivedState(): void {
+    this.clientIdentity = undefined
     this.connectedPort = 0
     this.authMethod = null
     this.agentSocket = null
@@ -2827,6 +2895,39 @@ trap - EXIT
       this.authMethod = "password"
       return true
     })
+  }
+
+  /**
+   * Check a login over a fresh, isolated connection (`ssh.verifyLogin`).
+   *
+   * Uses this session's host, connected port, host-check settings and raw
+   * host key binding, its host key cache read-only, and the run-known sudo
+   * password as a copy that never leaves this side. The main session stays
+   * untouched. See `sshIsolatedLogin.ts` for the enforced limits.
+   *
+   * @param request - The untrusted request from the module side.
+   * @returns The outcome of the check.
+   */
+  private async verifyIsolatedLogin(request: unknown): Promise<IsolatedLoginOutcome> {
+    return runIsolatedLogin(
+      {
+        bindingHostKey: this.pinnedHostKey ?? this.verifiedHostKey,
+        config: this.config,
+        host: this.runtime.host,
+        hostKeyCache: this.hostKeyCache,
+        port: this.connectedPort,
+        async readPrivateKey(path) {
+          // eslint-disable-next-line security/detect-non-literal-fs-filename -- the key path is declared by the playbook for this check
+          return readFile(expandHomePath(path))
+        },
+        secrets: (extra) => prepareSecrets(this.buildSecrets(extra)),
+        signal: this.buildConnectAbortSignal(),
+        sudoPassword: () =>
+          this.cachedSudoPassword == null ? null : Buffer.from(this.cachedSudoPassword),
+        transportFactory: this.transportFactory,
+      },
+      request
+    )
   }
 
   private async verifyRemoteWriteFile(

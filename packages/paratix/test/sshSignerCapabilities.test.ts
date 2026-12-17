@@ -206,7 +206,7 @@ describe("controller signer capability boundary", () => {
       })
     })
     const operation = stepSigner().sign(request())
-    await expect(operation).rejects.toThrow("Deferred signer credential resolution or use failed")
+    await expect(operation).rejects.toThrow("Deferred secret resolution or use failed")
     await expect(operation).rejects.not.toThrow(MARKER)
     expect(order).toStrictEqual(["version", "help", "credential", "sign"])
     expect(provider).toHaveBeenCalledExactlyOnceWith(

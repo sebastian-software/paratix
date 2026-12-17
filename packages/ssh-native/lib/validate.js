@@ -78,10 +78,13 @@ function checkExecArguments(command, stdin, signal) {
 
 /** @param options connect options */
 function checkSecrets(options) {
-  for (const name of ["privateKey", "certificate", "password"]) {
+  for (const name of ["privateKey", "certificate", "password", "passphrase"]) {
     if (options[name] !== undefined && !Buffer.isBuffer(options[name])) {
       throw new TypeError(`${name} must be a Buffer`)
     }
+  }
+  if (options.passphrase !== undefined && options.privateKey === undefined) {
+    throw new TypeError("passphrase requires privateKey")
   }
   if (
     options.certificate !== undefined &&

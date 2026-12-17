@@ -16,6 +16,7 @@ export type ErrorCode =
   | "SFTP_STATUS"
   | "UNSUPPORTED_KEY"
   | "ENCRYPTED_KEY"
+  | "KEY_DECRYPT_FAILED"
   | "INTERNAL"
 
 /** Shape of every error the binding rejects or throws with (except TypeError for invalid arguments). */
@@ -49,6 +50,13 @@ export interface ConnectOptions {
   agent?: string
   /** PEM or OpenSSH private key. Zero-filled by `connect` in every path. */
   privateKey?: Buffer
+  /**
+   * Passphrase of an encrypted `privateKey` (also with `certificate`); only
+   * valid together with `privateKey`. Must be valid UTF-8; other bytes fail
+   * like a wrong passphrase (`KEY_DECRYPT_FAILED`). Ignored when the key
+   * file is not encrypted. Zero-filled by `connect` in every path.
+   */
+  passphrase?: Buffer
   /** OpenSSH user certificate, with privateKey and no agent. Zero-filled in every path. */
   certificate?: Buffer
   /** Password, also used for keyboard-interactive. Zero-filled by `connect` in every path. */
@@ -186,6 +194,12 @@ export interface AuthInfo {
   algorithm?: string
   /** Number of agent identities that were offered before success. */
   attempts: number
+  /**
+   * For agent/publickey: `SHA256:` fingerprint (unpadded base64, as
+   * OpenSSH prints it) of the public key the server accepted. For a
+   * certificate it is the certified public key, not the certificate.
+   */
+  publicKeyFingerprint?: string
 }
 
 export interface ChannelStats {

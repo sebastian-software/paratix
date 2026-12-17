@@ -14,6 +14,7 @@ import { finished, Readable, Writable } from "node:stream"
 
 import type {
   Transport,
+  TransportClientIdentity,
   TransportConnection,
   TransportConnectOptions,
   TransportErrorCode,
@@ -34,6 +35,7 @@ const NATIVE_ERROR_CODES: ReadonlySet<string> = new Set<TransportErrorCode>([
   "ENCRYPTED_KEY",
   "HOST_KEY_REJECTED",
   "INTERNAL",
+  "KEY_DECRYPT_FAILED",
   "PROTOCOL",
   "SFTP_STATUS",
   "TIMEOUT",
@@ -77,7 +79,7 @@ function ignoreTeardownError(): void {
 
 /**
  * @param value - A candidate error code, for example from a binding error.
- * @returns Whether the value is one of the twelve codes the binding shares with Paratix.
+ * @returns Whether the value is one of the thirteen codes the binding shares with Paratix.
  */
 function isTransportErrorCode(value: unknown): value is TransportErrorCode {
   return typeof value === "string" && NATIVE_ERROR_CODES.has(value)
@@ -452,11 +454,18 @@ function createHostVerifier(
 function copyNativeSecrets(
   options: TransportConnectOptions,
   secrets: Buffer[]
-): Pick<ConnectOptions, "certificate" | "password" | "privateKey"> {
-  const nativeOptions: Pick<ConnectOptions, "certificate" | "password" | "privateKey"> = {}
+): Pick<ConnectOptions, "certificate" | "passphrase" | "password" | "privateKey"> {
+  const nativeOptions: Pick<
+    ConnectOptions,
+    "certificate" | "passphrase" | "password" | "privateKey"
+  > = {}
   if (options.privateKey != null) {
     nativeOptions.privateKey = Buffer.from(options.privateKey)
     secrets.push(nativeOptions.privateKey)
+  }
+  if (options.passphrase != null) {
+    nativeOptions.passphrase = Buffer.from(options.passphrase)
+    secrets.push(nativeOptions.passphrase)
   }
   if (options.certificate != null) {
     nativeOptions.certificate = Buffer.from(options.certificate)
@@ -514,6 +523,17 @@ class NativeConnection implements TransportConnection, Transport {
   private disconnected: TransportError | undefined
   private readonly listeners = new Set<(error: TransportError) => void>()
   private session: Session | undefined
+
+  public clientIdentity(): TransportClientIdentity | undefined {
+    const authInfo = this.session?.authInfo
+    if (authInfo === undefined) return undefined
+    const identity: TransportClientIdentity = { method: authInfo.method }
+    if (authInfo.publicKeyFingerprint !== undefined) {
+      identity.fingerprint = authInfo.publicKeyFingerprint
+    }
+    if (authInfo.identityKind !== undefined) identity.identityKind = authInfo.identityKind
+    return identity
+  }
 
   public async close(): Promise<void> {
     try {
