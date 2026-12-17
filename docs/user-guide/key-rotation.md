@@ -47,7 +47,7 @@ export default server({
 })
 ```
 
-The order matters. With the new key first, the options guard reads the old line as it stands on the host, before a differently declared old line in your playbook could rewrite it. The guard compares the option sets (order-independent, option names case-insensitive, values byte-exact). If the options differ, are unreadable, or the old key appears with several option variants, check reports `needs-apply`, dry-run and apply fail before any write, and the message names only the option names. Pass `allowOptionChange: true` only when you deliberately change the restrictions; it also lifts the refusal for an unreadable option block and for several option variants. If the `sameOptionsAs` key is not in the file at all, the guard is inactive and the result detail says so.
+The order matters. With the new key first, the options guard reads the old line as it stands on the host, before a differently declared old line in your playbook could rewrite it. The guard compares the options (option names case-insensitive, values byte-exact, repeated options counted). Order is ignored, except when the line contains `restrict`: sshd applies it and the flags that re-enable a capability in order, so there the order must match too. If the options differ, are unreadable, or the old key appears with several option variants, check reports `needs-apply`, dry-run and apply fail before any write, and the message names only the option names. Pass `allowOptionChange: true` only when you deliberately change the restrictions; it also lifts the refusal for an unreadable option block and for several option variants. If the `sameOptionsAs` key is not in the file at all, the guard is inactive and the result detail says so.
 
 `ssh.verifyLogin` also runs in a dry-run, because it only reads. If the new key is not installed yet, the dry-run reports it as `skipped` with `(dry-run: new key not installed yet)`; a real run fails with `new key is not installed in authorized_keys` if you forgot step 1.
 
@@ -62,11 +62,21 @@ run: [
   // 1. Unchanged: the new key keeps its options guard.
   ssh.authorizedKeys("ops", newKey, { options, sameOptionsAs: oldKey }),
   // 2. Prove the new key again before removing anything.
-  ssh.verifyLogin("ops", { publicKey: newKey, privateKey: "~/.ssh/ops_new", replaces: oldKey }),
+  ssh.verifyLogin("ops", {
+    publicKey: newKey,
+    privateKey: "~/.ssh/ops_new",
+    passphrase: secrets.deferred("op://Infrastructure/ops key/password"),
+    replaces: oldKey,
+  }),
   // 3. Remove the old key.
   ssh.authorizedKeys("ops", oldKey, { state: "absent" }),
   // 4. Prove that the new key still works.
-  ssh.verifyLogin("ops", { publicKey: newKey, privateKey: "~/.ssh/ops_new", replaces: oldKey }),
+  ssh.verifyLogin("ops", {
+    publicKey: newKey,
+    privateKey: "~/.ssh/ops_new",
+    passphrase: secrets.deferred("op://Infrastructure/ops key/password"),
+    replaces: oldKey,
+  }),
 ],
 ```
 
