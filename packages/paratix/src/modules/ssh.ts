@@ -89,8 +89,8 @@ export type AuthorizedKeysOptions = {
   /**
    * Public key (for example the key being rotated out) whose existing line must
    * carry exactly the declared `options` before this key is written. Compared
-   * as a set: order-independent, option names case-insensitive, values
-   * byte-exact. On a difference, an unreadable option block or several option
+   * with option names case-insensitive, values byte-exact and repeats counted;
+   * order is ignored unless the line contains `restrict`, where it must match. On a difference, an unreadable option block or several option
    * variants of that key, check, dry-run and apply refuse to write and name
    * only the option names. Inactive when the key is not in the file. Only
    * valid with `state: "present"` and a key blob other than `key`.
@@ -1143,8 +1143,8 @@ export const ssh = {
    *
    * `sameOptionsAs` protects a key rotation: before this key is written, the
    * declared `options` must equal the options of the existing line of that
-   * other key on the host (order-independent, names case-insensitive, values
-   * byte-exact). A difference, an unreadable option block or several option
+   * other key on the host (names case-insensitive, values byte-exact, repeats
+   * counted; order only matters with `restrict`). A difference, an unreadable option block or several option
    * variants of that key make check `needs-apply` and dry-run and apply
    * `failed` without writing; `allowOptionChange: true` accepts a deliberate
    * change. Without a line of that key the guard is inactive, which the result

@@ -61,8 +61,7 @@ function rewrittenContent(plan: ReturnType<typeof planAuthorizedKeysContent>): s
 describe("sameOptionsAs planner (#315)", () => {
   it.each([
     ["identical order", `restrict,from="10.0.0.0/8" ${OLD_KEY}`],
-    ["different order", `from="10.0.0.0/8",restrict ${OLD_KEY}`],
-    ["option names in other case", `FROM="10.0.0.0/8",Restrict ${OLD_KEY}`],
+    ["option names in other case", `Restrict,FROM="10.0.0.0/8" ${OLD_KEY}`],
   ])("accepts the same option set (%s)", (_name, oldLine) => {
     const content = rewrittenContent(
       planAuthorizedKeysContent(file(oldLine, FOREIGN_LINE), target(DECLARED))
@@ -70,6 +69,24 @@ describe("sameOptionsAs planner (#315)", () => {
     expect(content).toContain(`restrict,from="10.0.0.0/8" ${NEW_KEY}`)
     expect(content).toContain(oldLine)
     expect(content).toContain(FOREIGN_LINE)
+  })
+
+  it("ignores the order of options without restrict", () => {
+    const plan = planAuthorizedKeysContent(
+      file(`from="10.0.0.0/8",no-pty ${OLD_KEY}`),
+      target({ from: ["10.0.0.0/8"], noPty: true })
+    )
+    expect(plan.kind).toBe("rewrite")
+  })
+
+  it.each([
+    ["a different order with restrict", `from="10.0.0.0/8",restrict ${OLD_KEY}`],
+    ["a re-enabling flag before restrict", `port-forwarding,restrict ${OLD_KEY}`],
+    ["a repeated restrict", `restrict,port-forwarding,restrict ${OLD_KEY}`],
+  ])("refuses %s", (_name, oldLine) => {
+    const declared = { portForwarding: true, restrict: true }
+    const plan = planAuthorizedKeysContent(file(oldLine), target(declared))
+    expect(plan.kind).toBe("same-options-guard")
   })
 
   it.each([
@@ -112,9 +129,9 @@ describe("sameOptionsAs planner (#315)", () => {
     })
   })
 
-  it("treats duplicate lines with the same option set as one variant", () => {
+  it("treats duplicate lines with the same options as one variant", () => {
     const plan = planAuthorizedKeysContent(
-      file(`restrict,from="10.0.0.0/8" ${OLD_KEY}`, `from="10.0.0.0/8",restrict ${OLD_KEY}`),
+      file(`restrict,from="10.0.0.0/8" ${OLD_KEY}`, `RESTRICT,from="10.0.0.0/8" ${OLD_KEY}`),
       target(DECLARED)
     )
     expect(plan.kind).toBe("rewrite")

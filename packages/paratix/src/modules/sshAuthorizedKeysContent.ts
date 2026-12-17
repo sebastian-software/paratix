@@ -277,19 +277,29 @@ function optionKey(entry: AuthorizedKeyOptionEntry): string {
 }
 
 /**
- * Parse an option block into the set of its canonical options.
+ * Parse an option block into the list of its canonical options, in the order
+ * and with the multiplicity of the block.
  *
  * @param optionBlock - An option block, `""` for none.
- * @returns The set, or `null` when the block cannot be parsed.
+ * @returns The list, or `null` when the block cannot be parsed.
  */
-function optionSetOf(optionBlock: string): null | Set<string> {
-  if (optionBlock.length === 0) return new Set()
+function optionListOf(optionBlock: string): null | string[] {
+  if (optionBlock.length === 0) return []
   const entries = parseAuthorizedKeyOptionEntries(optionBlock)
-  return entries === null ? null : new Set(entries.map((entry) => optionKey(entry)))
+  return entries === null ? null : entries.map((entry) => optionKey(entry))
 }
 
-function optionSetSignature(options: ReadonlySet<string>): string {
-  return JSON.stringify([...options].toSorted())
+/**
+ * Signature of an option list. sshd applies `restrict` and the flags that
+ * re-enable a capability in order, so a block with `restrict` keeps its order;
+ * every other block compares order-independently. Multiplicity always counts.
+ *
+ * @param options - The canonical options of one block.
+ * @returns A string that is equal for two blocks exactly when they are equivalent.
+ */
+function optionSetSignature(options: readonly string[]): string {
+  const ordered = options.some((option) => option === optionKey({ name: "restrict" }))
+  return JSON.stringify(ordered ? options : options.toSorted())
 }
 
 /**
@@ -299,14 +309,15 @@ function optionSetSignature(options: ReadonlySet<string>): string {
  * @param existing - The options on the host.
  * @returns Sorted, de-duplicated option names; unsafe names are reported generically.
  */
-function differingOptionNames(
-  declared: ReadonlySet<string>,
-  existing: ReadonlySet<string>
-): string[] {
+function differingOptionNames(declared: readonly string[], existing: readonly string[]): string[] {
+  const declaredSet = new Set(declared)
+  const existingSet = new Set(existing)
   const differing = [
-    ...[...declared].filter((option) => !existing.has(option)),
-    ...[...existing].filter((option) => !declared.has(option)),
+    ...declared.filter((option) => !existingSet.has(option)),
+    ...existing.filter((option) => !declaredSet.has(option)),
   ]
+  // Same options, but another order or multiplicity: name every option.
+  if (differing.length === 0) differing.push(...declared, ...existing)
   const names = differing.map((option) => {
     const parsed: unknown = JSON.parse(option)
     const name: unknown = Array.isArray(parsed) ? parsed[0] : undefined
@@ -333,17 +344,17 @@ function sameOptionsViolation(
   if (classified.conflictIndex !== null) {
     return { lineNumber: classified.conflictIndex + 1, reason: "unreadable" }
   }
-  const variants = new Map<string, Set<string>>()
+  const variants = new Map<string, string[]>()
   for (const { index, optionBlock } of classified.matches) {
-    const options = optionSetOf(optionBlock)
+    const options = optionListOf(optionBlock)
     if (options === null) return { lineNumber: index + 1, reason: "unreadable" }
     variants.set(optionSetSignature(options), options)
   }
   if (variants.size === 0) return null
   if (variants.size > 1) return { reason: "variants", variantCount: variants.size }
   const [existing] = variants.values()
-  // The serializer only emits parseable blocks; an empty set is the safe fallback.
-  const declared = optionSetOf(guard.declaredOptionBlock) ?? new Set<string>()
+  // The serializer only emits parseable blocks; an empty list is the safe fallback.
+  const declared = optionListOf(guard.declaredOptionBlock) ?? []
   if (optionSetSignature(declared) === optionSetSignature(existing)) return null
   return { optionNames: differingOptionNames(declared, existing), reason: "mismatch" }
 }

@@ -1458,8 +1458,8 @@ construction.
 
 `sameOptionsAs` protects a key rotation. It names a public key (for example the key being rotated
 out) whose existing line on the host must carry exactly the declared `options` before this key is
-written. Options are compared as sets: order-independent, names case-insensitive, values
-byte-exact. A difference, an unreadable option block or several option variants of that key make
+written. Options are compared with names case-insensitive, values byte-exact and repeats counted;
+order is ignored unless the line contains `restrict`, where it must match too. A difference, an unreadable option block or several option variants of that key make
 check `needs-apply` and dry-run and apply `failed` before any write, naming only option names.
 `allowOptionChange: true` accepts a deliberate change; it is valid only with `sameOptionsAs`. It
 also lifts the refusal for an unreadable option block and for several option variants. When
