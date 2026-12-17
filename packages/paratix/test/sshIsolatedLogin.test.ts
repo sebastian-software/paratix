@@ -32,6 +32,7 @@ type Fakes = {
   connect: Array<(options: TransportConnectOptions) => Promise<void>>
   connections: RecordedConnection[]
   execute: ExecHandler
+  hang: boolean
   identities: Array<TransportClientIdentity | undefined>
   recorded: TransportConnectOptions[]
 }
@@ -41,6 +42,7 @@ const { fakes } = vi.hoisted((): { fakes: Fakes } => ({
     connect: [],
     connections: [],
     execute: () => ({ code: 0 }),
+    hang: false,
     identities: [],
     recorded: [],
   },
@@ -57,6 +59,7 @@ vi.mock("../src/transportNative.js", async () => {
       const transport = new Connection({
         execute(command: string, deliver: ChannelDelivery) {
           commands.push(command)
+          if (fakes.hang) return
           const channel = new Channel()
           // Copy stdin at write time: the caller zero-fills its buffers afterwards.
           channel.stdin._write = (chunk: Buffer, _encoding, callback) => {
@@ -232,6 +235,7 @@ describe("isolated login check on SshConnectionImpl (#315)", () => {
   })
 
   afterEach(() => {
+    fakes.hang = false
     fakes.connect.length = 0
     fakes.connections.length = 0
     fakes.identities.length = 0
@@ -348,6 +352,23 @@ describe("isolated login check on SshConnectionImpl (#315)", () => {
     expect(lastConnection().transport.close).toHaveBeenCalled()
     expect(ssh.getConnectionInfo().port).toBe(2222)
     expect(vi.mocked(promptTerminal)).not.toHaveBeenCalled()
+  })
+
+  it("bounds a command whose channel is never opened and closes the check connection", async () => {
+    vi.useFakeTimers()
+    try {
+      const ssh = await connectMain({ user: "deploy" })
+      fakes.hang = true
+      const settled = verify(ssh).then(
+        () => "resolved",
+        () => "rejected"
+      )
+      await vi.advanceTimersByTimeAsync(31_000)
+      await expect(settled).resolves.toBeDefined()
+      expect(lastConnection().transport.close).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("runs no command with loginOnly", async () => {

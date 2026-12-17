@@ -47,7 +47,7 @@ const ISOLATED_LOGIN_TIMEOUT = 10_000
 /** Budget of `id -un` and of the sudo test; neither ever waits for input. */
 const ISOLATED_COMMAND_TIMEOUT = 30_000
 /** `id -un` and the sudo test print a few bytes at most. */
-const ISOLATED_COMMAND_OUTPUT_BYTES = 4096
+const COMMAND_OUTPUT = { ignoreExitCode: true, maxOutputBytes: 4096, silent: true }
 const ACCOUNT_COMMAND = "id -un"
 const SUDO_PASSWORD_COMMAND = "sudo -S -p '' true"
 const SUDO_NONINTERACTIVE_COMMAND = "sudo -n true"
@@ -267,35 +267,48 @@ async function runCommand(
   command: string,
   options: { input?: Buffer; secrets: PreparedSecrets }
 ): Promise<ExecResult> {
-  const channel = await client.exec(command)
-  return new Promise<ExecResult>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      channel.close()
+  let timer!: NodeJS.Timeout
+  // The deadline covers opening the channel too: a server that never
+  // acknowledges the exec request must not stall verification.
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      void closeQuietly(client)
       reject(new Error(`Command timed out after ${String(ISOLATED_COMMAND_TIMEOUT)}ms: ${command}`))
     }, ISOLATED_COMMAND_TIMEOUT)
-    collectStreamOutput({
-      command,
-      options: {
-        ignoreExitCode: true,
-        maxOutputBytes: ISOLATED_COMMAND_OUTPUT_BYTES,
-        silent: true,
-      },
-      reject,
-      resolve,
-      secrets: options.secrets,
-      stream: channel,
-      timer,
-    })
-    try {
-      if (options.input !== undefined) {
-        channel.stdin.write(options.input)
-        channel.stdin.write("\n")
-      }
-      channel.stdin.end()
-    } catch {
-      /* A closed stdin surfaces through the exit status or the timer. */
-    }
   })
+  const opening = client.exec(command)
+  try {
+    const channel = await Promise.race([opening, deadline])
+    const output = new Promise<ExecResult>((resolve, reject) => {
+      collectStreamOutput({
+        command,
+        options: COMMAND_OUTPUT,
+        reject,
+        resolve,
+        secrets: options.secrets,
+        stream: channel,
+        timer,
+      })
+      try {
+        if (options.input !== undefined) {
+          channel.stdin.write(options.input)
+          channel.stdin.write("\n")
+        }
+        channel.stdin.end()
+      } catch {
+        /* A closed stdin surfaces through the exit status or the deadline. */
+      }
+    })
+    return await Promise.race([output, deadline])
+  } finally {
+    clearTimeout(timer)
+    // Release the channel, also one delivered only after the deadline.
+    opening
+      .then((channel) => {
+        channel.close()
+      })
+      .catch(() => null)
+  }
 }
 
 /**
@@ -319,11 +332,8 @@ async function runSudoTest(
       const noninteractive = await runCommand(client, SUDO_NONINTERACTIVE_COMMAND, { secrets })
       return { exitCode: noninteractive.code, mode: "noninteractive" }
     }
-    const withPassword = await runCommand(client, SUDO_PASSWORD_COMMAND, {
-      input: password,
-      secrets,
-    })
-    return { exitCode: withPassword.code, mode: "password" }
+    const sudo = await runCommand(client, SUDO_PASSWORD_COMMAND, { input: password, secrets })
+    return { exitCode: sudo.code, mode: "password" }
   } finally {
     password?.fill(0)
   }
