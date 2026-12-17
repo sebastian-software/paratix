@@ -659,6 +659,36 @@ spike ran `russh` 0.65.0 and `russh-sftp` 3.0.1); this section records what chan
   they skip. The local-sshd mode always skips them. The suite
   could not run in the implementation environment (no Docker daemon); the pull-request CI runs it.
 
+## Amendment (2026-12-17, #315)
+
+Issue sebastian-software/paratix#315 (two-stage rotation of SSH login keys) adds passphrase support.
+The earlier statements that the binding has no passphrase option (key-format matrix note, "Known
+Limitations") stay as historical findings; this section records what changed.
+
+- **`passphrase` option:** `connect` accepts `passphrase: Buffer`, valid only together with
+  `privateKey`. It decrypts OpenSSH-format keys (as written by `ssh-keygen -N`), encrypted PKCS#8
+  PEM and traditional RSA PEM encrypted with AES-128-CBC, also on the certificate path. Every other
+  traditional encrypted PEM (`Proc-Type: 4,ENCRYPTED`, e.g. EC PEM or AES-256-CBC/DES-EDE3-CBC)
+  fails with `UNSUPPORTED_KEY` (detail `encrypted-pem`) before a passphrase is tried, because russh
+  would decrypt it as PKCS#1 RSA or parse the ciphertext. The passphrase must be valid UTF-8
+  (russh takes it as `&str`). It is zero-filled in every path like `privateKey`; russh and ssh-key
+  keep their own non-zeroized copies of the passphrase and decrypted key material while decoding,
+  as for the key itself. A `passphrase` for an unencrypted file is ignored.
+- **Decoding before TCP:** key files are decoded and decrypted in a local preflight before TCP, on
+  the plain-key and certificate paths, on tokio's blocking pool (bcrypt-pbkdf must not block the
+  runtime workers). Key errors therefore win over unreachable hosts; an `AbortSignal` ends the
+  wait, `readyTimeout` covers only the network part.
+- **Error codes:** the new code `KEY_DECRYPT_FAILED` means a wrong passphrase or a corrupted
+  encrypted file. `ENCRYPTED_KEY` now means "encrypted, and no `passphrase` was given", and an
+  encrypted PKCS#8 file without a passphrase reports `ENCRYPTED_KEY` instead of `UNSUPPORTED_KEY`.
+  Paratix treats `KEY_DECRYPT_FAILED` like the other key errors: it stops after the first attempt,
+  also during reconnect. No message contains the passphrase.
+- **Login identity:** `authInfo.publicKeyFingerprint` reports the `SHA256:` fingerprint of the key
+  the server accepted (the certified key for a certificate; the succeeding identity for an agent).
+  `ssh.verifyLogin` uses it to prove that the declared key, not another authorized key, logged in.
+- **Not changed:** the `rsync` module runs the local OpenSSH client, which cannot receive a
+  passphrase, so it aborts when `ssh.passphrase` is configured.
+
 ## Source
 
 - **Issue:** https://github.com/sebastian-software/paratix/issues/254

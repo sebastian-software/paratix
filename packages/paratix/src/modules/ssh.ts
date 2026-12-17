@@ -9,12 +9,13 @@ import {
   type AuthorizedKeyOptions,
   serializeAuthorizedKeyOptions,
 } from "./sshAuthorizedKeyOptions.js"
-import { type AuthorizedKeysTarget, authorizedKeysTargetLine } from "./sshAuthorizedKeysContent.js"
 import {
-  applyAuthorizedKeys,
-  checkAuthorizedKeys,
-  dryRunAuthorizedKeys,
-} from "./sshAuthorizedKeysHelpers.js"
+  type AuthorizedKeysTarget,
+  authorizedKeysTargetLine,
+  type SameOptionsGuard,
+} from "./sshAuthorizedKeysContent.js"
+import { dryRunAuthorizedKeys } from "./sshAuthorizedKeysDryRun.js"
+import { applyAuthorizedKeys, checkAuthorizedKeys } from "./sshAuthorizedKeysHelpers.js"
 import { authorizedPrincipals } from "./sshAuthorizedPrincipals.js"
 import { trustedUserCa } from "./sshCertificateModules.js"
 import { hostCertificate } from "./sshHostCertificate.js"
@@ -26,7 +27,13 @@ import {
   knownHostsTarget,
   withKnownHostsLock,
 } from "./sshKnownHostsFiles.js"
-import { assertAuthorizedKeyValue, authorizedKeyIdentity } from "./sshPublicKeyValidation.js"
+import {
+  assertAuthorizedKeyValue,
+  authorizedKeyFingerprint,
+  type AuthorizedKeyIdentity,
+  authorizedKeyIdentity,
+} from "./sshPublicKeyValidation.js"
+import { verifyLogin } from "./sshVerifyLogin.js"
 
 export type { AuthorizedKeyOptions } from "./sshAuthorizedKeyOptions.js"
 export type {
@@ -42,6 +49,7 @@ export type {
   StepCaHostCertificateSignerOptions,
 } from "./sshHostCertificateTypes.js"
 export type { KnownHostsCertAuthorityOptions } from "./sshKnownHostsCaValidation.js"
+export type { VerifyLoginOptions } from "./sshVerifyLogin.js"
 
 type KnownHostsOptions = {
   expectedFingerprint?: string
@@ -65,12 +73,29 @@ type AuthorizedKeysState = "absent" | "present"
 /** Settings for `ssh.authorizedKeys`. */
 export type AuthorizedKeysOptions = {
   /**
+   * Accept declared `options` that differ from the line of `sameOptionsAs`, for
+   * a deliberate change of the restrictions. Only valid together with
+   * `sameOptionsAs`; also lifts the refusal for an unreadable option block and
+   * for several option variants of that key.
+   */
+  allowOptionChange?: boolean
+  /**
    * Structured key options written in front of the key. When omitted
    * (`undefined`), the key is written without options, but `present` fails if
    * an existing line of the same key carries options; `{}` explicitly removes
    * them.
    */
   options?: AuthorizedKeyOptions
+  /**
+   * Public key (for example the key being rotated out) whose existing line must
+   * carry exactly the declared `options` before this key is written. Compared
+   * with option names case-insensitive, values byte-exact and repeats counted;
+   * order is ignored unless the line contains `restrict`, where it must match. On a difference, an unreadable option block or several option
+   * variants of that key, check, dry-run and apply refuse to write and name
+   * only the option names. Inactive when the key is not in the file. Only
+   * valid with `state: "present"` and a key blob other than `key`.
+   */
+  sameOptionsAs?: string
   /** Whether the key should be present or absent. Defaults to `"present"`. */
   state?: AuthorizedKeysState
 }
@@ -88,7 +113,7 @@ function assertAuthorizedKeysState(state: unknown): asserts state is AuthorizedK
   throw new Error('ssh.authorizedKeys state must be "present" or "absent"')
 }
 
-const AUTHORIZED_KEYS_SETTINGS = new Set(["options", "state"])
+const AUTHORIZED_KEYS_SETTINGS = new Set(["allowOptionChange", "options", "sameOptionsAs", "state"])
 
 function hasPlainPrototype(value: object): boolean {
   const prototype: unknown = Object.getPrototypeOf(value)
@@ -97,7 +122,7 @@ function hasPlainPrototype(value: object): boolean {
 
 /**
  * Reject a settings argument that is neither omitted nor a plain object, and
- * top-level settings other than `options` and `state`, so a misplaced key
+ * unknown top-level settings, so a misplaced key
  * option (for example `{ restrict: true }` instead of
  * `{ options: { restrict: true } }`) or a stray positional value fails at
  * construction instead of being ignored. Only the setting name is reported,
@@ -123,6 +148,74 @@ function resolveAuthorizedKeysState(options?: AuthorizedKeysOptions): Authorized
   return state
 }
 
+/**
+ * Validate the `sameOptionsAs` key and return its identity.
+ *
+ * @param sameOptionsAs - The untrusted setting.
+ * @param parameters - The managed key's identity and the resolved state.
+ * @param parameters.identity - Identity of the managed key.
+ * @param parameters.state - The resolved state.
+ * @returns The identity of the comparison key.
+ */
+function sameOptionsComparisonIdentity(
+  sameOptionsAs: unknown,
+  parameters: { identity: AuthorizedKeyIdentity; state: AuthorizedKeysState }
+): AuthorizedKeyIdentity {
+  if (typeof sameOptionsAs !== "string") {
+    throw new TypeError("ssh.authorizedKeys: sameOptionsAs must be a public key string")
+  }
+  if (parameters.state !== "present") {
+    throw new Error('ssh.authorizedKeys: sameOptionsAs requires state "present"')
+  }
+  try {
+    assertAuthorizedKeyValue(sameOptionsAs)
+  } catch (error) {
+    throw new Error("ssh.authorizedKeys: sameOptionsAs must be a valid public key", {
+      cause: error,
+    })
+  }
+  const comparison = authorizedKeyIdentity(sameOptionsAs)
+  if (comparison.blob === parameters.identity.blob) {
+    throw new Error("ssh.authorizedKeys: sameOptionsAs must name a different key than key")
+  }
+  return comparison
+}
+
+/**
+ * Validate `sameOptionsAs` and `allowOptionChange` and build the guard.
+ *
+ * @param parameters - Key identity, settings, state and the serialized option block.
+ * @param parameters.identity - Identity of the managed key.
+ * @param parameters.optionBlock - The serialized declared option block.
+ * @param parameters.options - The settings bag.
+ * @param parameters.state - The resolved state.
+ * @returns The guard, or `undefined` without `sameOptionsAs`.
+ */
+function resolveSameOptionsGuard(parameters: {
+  identity: AuthorizedKeyIdentity
+  optionBlock: string
+  options?: AuthorizedKeysOptions
+  state: AuthorizedKeysState
+}): SameOptionsGuard | undefined {
+  const { optionBlock, options } = parameters
+  const sameOptionsAs: unknown = options?.sameOptionsAs
+  const allowOptionChange: unknown = options?.allowOptionChange
+  if (allowOptionChange !== undefined && typeof allowOptionChange !== "boolean") {
+    throw new TypeError("ssh.authorizedKeys: allowOptionChange must be a boolean")
+  }
+  if (sameOptionsAs === undefined) {
+    if (allowOptionChange !== undefined) {
+      throw new Error("ssh.authorizedKeys: allowOptionChange requires sameOptionsAs")
+    }
+    return undefined
+  }
+  return {
+    allowOptionChange: allowOptionChange === true,
+    declaredOptionBlock: Buffer.from(optionBlock, "utf8").toString("latin1"),
+    identity: sameOptionsComparisonIdentity(sameOptionsAs, parameters),
+  }
+}
+
 function resolveAuthorizedKeysTarget(
   key: string,
   options?: AuthorizedKeysOptions
@@ -131,12 +224,23 @@ function resolveAuthorizedKeysTarget(
   const state = resolveAuthorizedKeysState(options)
   const keyOptions = options?.options
   const optionBlock = keyOptions === undefined ? "" : serializeAuthorizedKeyOptions(keyOptions)
+  const identity = authorizedKeyIdentity(key)
+  const sameOptions = resolveSameOptionsGuard({ identity, optionBlock, options, state })
   return {
-    identity: authorizedKeyIdentity(key),
+    identity,
     line: authorizedKeysTargetLine(key, optionBlock),
     optionsProvided: keyOptions !== undefined,
+    ...(sameOptions === undefined ? {} : { sameOptions }),
     state,
   }
+}
+
+function authorizedKeysModuleName(user: string, target: AuthorizedKeysTarget): string {
+  const guard = target.sameOptions
+  if (guard === undefined) return `ssh.authorizedKeys: ${user} (${target.state})`
+  const comparison = authorizedKeyFingerprint(guard.identity)
+  const mode = guard.allowOptionChange ? "option change allowed against" : "same options as"
+  return `ssh.authorizedKeys: ${user} (${target.state}, ${mode} ${comparison})`
 }
 
 function assertKnownHostsState(state: unknown): asserts state is KnownHostsState {
@@ -1031,16 +1135,27 @@ export const ssh = {
    * A line that cannot be parsed but contains the key blob as a token makes
    * both states fail, because sshd may still honor it; so does the same blob
    * under another key type. `cert-authority` lines are left unchanged, even
-   * for the same blob. Settings other than `options` and `state` throw.
+   * for the same blob. Unknown settings throw.
    * Several lines per key with different `from`/`command` options are not
    * supported, and two calls for the same user and key with different options
    * overwrite each other on every run. `environment` takes effect only when sshd's
    * `PermitUserEnvironment` allows it.
    *
+   * `sameOptionsAs` protects a key rotation: before this key is written, the
+   * declared `options` must equal the options of the existing line of that
+   * other key on the host (names case-insensitive, values byte-exact, repeats
+   * counted; order only matters with `restrict`). A difference, an unreadable option block or several option
+   * variants of that key make check `needs-apply` and dry-run and apply
+   * `failed` without writing; `allowOptionChange: true` accepts a deliberate
+   * change. Without a line of that key the guard is inactive, which the result
+   * detail notes.
+   *
    * @param user - The target user whose `authorized_keys` file is managed.
    * @param key - The full public key string (e.g. `"ssh-ed25519 AAAA... comment"`); an options prefix is rejected.
    * @param options - Optional settings.
+   * @param options.allowOptionChange - Accept options that differ from `sameOptionsAs`; only with `sameOptionsAs`.
    * @param options.options - Structured key options such as `restrict`, `command` or `from`.
+   * @param options.sameOptionsAs - Public key whose existing line must carry the same options; only with `"present"`.
    * @param options.state - Whether the key should be `"present"` or `"absent"`. Defaults to `"present"`.
    * @returns A Module that manages the authorized key entry.
    * @example
@@ -1052,7 +1167,6 @@ export const ssh = {
     assertValidUserName(user)
     assertAuthorizedKeyValue(key)
     const target = resolveAuthorizedKeysTarget(key, options)
-    const { state } = target
 
     return {
       async _applyDryRun(conn: null | SshConnection): Promise<ModuleResult> {
@@ -1064,7 +1178,7 @@ export const ssh = {
       async check(conn: null | SshConnection): Promise<"needs-apply" | "ok"> {
         return checkAuthorizedKeys(conn, { target, user })
       },
-      name: `ssh.authorizedKeys: ${user} (${state})`,
+      name: authorizedKeysModuleName(user, target),
     }
   },
   /**
@@ -1177,4 +1291,35 @@ export const ssh = {
    * @returns A module that manages the CA file and its global sshd directives.
    */
   trustedUserCa,
+
+  /**
+   * Prove that a key logs in on its own, before the key it replaces is removed.
+   *
+   * Reads the user's `authorized_keys` read-only. When the blob of `publicKey`
+   * is missing, check reports `needs-apply` without logging in, apply fails
+   * with "new key is not installed" and dry-run reports `skipped`. Otherwise it
+   * opens a fresh connection to the same host, port and host key as the main
+   * session, offering only `privateKey` (never the agent, a password or a
+   * certificate), with exactly one attempt. The accepted key must have the
+   * fingerprint of `publicKey`, and `id -un` must print `user`; `loginOnly`
+   * skips the command for accounts with a forced command. `sudo: true` runs a
+   * non-interactive sudo test, only for the server definition's account. A
+   * passed check is `ok`, never `changed`, and is remembered per connection
+   * and `authorized_keys` content, so a recipe's second check logs in again
+   * only after the file changed.
+   *
+   * With `replaces`, a masked `Warning:` line on stderr says when the main
+   * connection itself authenticates as `user` with that raw key.
+   *
+   * @param user - The account to log in as.
+   * @param options - The new key, its private key file and the check options.
+   * @returns A module that never changes the target.
+   * @example
+   * ssh.verifyLogin("deploy", {
+   *   privateKey: "~/.ssh/deploy_new",
+   *   publicKey: newPublicKey,
+   *   replaces: oldPublicKey,
+   * })
+   */
+  verifyLogin,
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { SshConfig } from "../src/types.js"
 
+import { secret } from "../src/modules/secret.js"
 import {
   collectSshConfigErrors,
   isValidTcpPort,
@@ -227,4 +228,57 @@ describe("native authentication configuration (#257)", () => {
       }).toThrow(message)
     }
   )
+})
+
+describe("ssh.passphrase (#315)", () => {
+  const PASSPHRASE = "validation passphrase 4711"
+  const HANDLE_ERROR =
+    "Invalid property 'ssh.passphrase' (expected string or a SecretHandle from secret.provider(…).deferred(…))"
+
+  it("accepts a string or an original deferred() handle together with privateKey", () => {
+    const handle = secret.provider("manual").deferred("deploy key passphrase")
+    expect(
+      collectSshConfigErrors(baseSsh({ passphrase: PASSPHRASE, privateKey: "~/k" }))
+    ).toStrictEqual([])
+    expect(
+      collectSshConfigErrors(baseSsh({ passphrase: handle, privateKey: "~/k" }))
+    ).toStrictEqual([])
+    expect(
+      collectSshConfigErrors(
+        baseSsh({ certificate: "~/k-cert.pub", passphrase: handle, privateKey: "~/k" })
+      )
+    ).toStrictEqual([])
+  })
+
+  it.each([
+    { label: "a string", value: PASSPHRASE },
+    { label: "a handle", value: secret.provider("1password").deferred("op://vault/item/field") },
+  ])("rejects $label without privateKey", ({ value }) => {
+    expect(collectSshConfigErrors(baseSsh({ passphrase: value }))).toStrictEqual([
+      "ssh.passphrase requires ssh.privateKey",
+    ])
+  })
+
+  it("rejects copied, serialized and foreign handles without disclosing a value", () => {
+    const handle = secret.provider("1password").deferred("op://vault/item/field")
+    for (const forged of [{ ...handle }, JSON.parse("{}") as unknown, 42, ["x"]]) {
+      expect(
+        collectSshConfigErrors(baseSsh({ passphrase: forged, privateKey: "~/k" }))
+      ).toStrictEqual([HANDLE_ERROR])
+    }
+  })
+
+  it("rejects an empty string with a normalized message that never contains the value", () => {
+    expect(() => {
+      validateSshConfig(baseSsh({ passphrase: "", privateKey: "~/k" }) as SshConfig)
+    }).toThrow("ServerDefinition: ssh.passphrase must not be an empty string")
+    let message = ""
+    try {
+      validateSshConfig(baseSsh({ passphrase: PASSPHRASE }) as SshConfig)
+    } catch (error) {
+      message = (error as Error).message
+    }
+    expect(message).toBe("ServerDefinition: ssh.passphrase requires ssh.privateKey")
+    expect(message).not.toContain(PASSPHRASE)
+  })
 })

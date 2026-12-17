@@ -104,13 +104,14 @@ function describePublicKey(key) {
  * parses), `publicKey` describes the key for the server.
  *
  * @param [type] `ed25519` (default) or `ec`
- * @param [options] curve for `ec`
+ * @param [options] curve for `ec`; `encryption` (`{ cipher, passphrase }`)
+ *   writes an `ENCRYPTED PRIVATE KEY` PEM
  * @returns the PEM private key and the server-side description of the public key
  */
 export function clientKey(type = "ed25519", options = {}) {
   const { privateKey, publicKey } = generateKeyPairSync(/** @type {"ec"} */ (type), {
     namedCurve: options.namedCurve ?? "P-256",
-    privateKeyEncoding: { format: "pem", type: "pkcs8" },
+    privateKeyEncoding: { format: "pem", type: "pkcs8", ...options.encryption },
     publicKeyEncoding: { format: "pem", type: "spki" },
   })
   return { privateKey, publicKey: describePublicKey(createPublicKey(publicKey)) }

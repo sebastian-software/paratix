@@ -81,9 +81,12 @@ class ConnectAttempt {
    * @returns the pending native session
    */
   start(options) {
-    const secrets = [options?.privateKey, options?.certificate, options?.password].filter((value) =>
-      Buffer.isBuffer(value)
-    )
+    const secrets = [
+      options?.privateKey,
+      options?.certificate,
+      options?.password,
+      options?.passphrase,
+    ].filter((value) => Buffer.isBuffer(value))
     try {
       checkConnectArguments(options, this.verifyHost, DEFAULT_READY_TIMEOUT_MS)
       if (options.signal?.aborted) throw abortedError()
@@ -142,6 +145,7 @@ class ConnectAttempt {
       options.privateKey ?? null,
       options.certificate ?? null,
       options.password ?? null,
+      options.passphrase ?? null,
       options.agentForward === true,
       this.verify,
       this.onDisconnect,

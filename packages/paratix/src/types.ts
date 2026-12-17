@@ -1,4 +1,5 @@
 import type { HostVerificationEvidence } from "./hostCertificates.js"
+import type { SecretHandle } from "./modules/deferredSecret.js"
 /**
  * A scalar env value, or a lazy function that returns one.
  * Functions may be async, allowing secrets to be fetched on demand.
@@ -447,6 +448,17 @@ export type SshConfig = {
   /** Maximum number of reconnection attempts before giving up. */
   maxReconnectAttempts?: number
   /**
+   * Passphrase of an encrypted `privateKey` (also used together with `certificate`).
+   * Only valid together with `privateKey`; ignored when the key file is not encrypted.
+   *
+   * Prefer a handle from `secret.provider(…).deferred(reference)` or a value read from
+   * `process.env` over a string literal in the playbook. A handle is resolved once per run,
+   * after the native SSH binding check and before the first connect. The value never appears
+   * in messages or output; values with at least 8 characters are additionally masked.
+   * The `rsync` module cannot pass a passphrase to OpenSSH and aborts when this is set.
+   */
+  passphrase?: SecretHandle | string
+  /**
    * Fall back to a password prompt after a failed SSH agent login.
    * Also permits a password prompt when no agent is available.
    * Cannot be combined with `privateKey`; forwarding must be disabled for the fallback.
@@ -457,8 +469,9 @@ export type SshConfig = {
   /**
    * Absolute path to the private key file used for authentication.
    * When omitted, the SSH agent referenced by `SSH_AUTH_SOCK` is used instead.
-   * A configured key is used without password fallback. Encrypted or unsupported
-   * files fail immediately; load encrypted keys into an agent instead.
+   * A configured key is used without password fallback. Encrypted files need
+   * `passphrase` and fail immediately without it or with a wrong one; unsupported
+   * files fail immediately.
    * Without a key or usable agent, `passwordFallback` permits a password prompt.
    */
   privateKey?: string

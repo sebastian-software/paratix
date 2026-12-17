@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { SecretResolver } from "../src/modules/secret.js"
 
-import { assertSecretHandle, withDeferredSecret } from "../src/modules/deferredSecret.js"
+import {
+  assertSecretHandle,
+  isSecretHandle,
+  resolveDeferredSecret,
+  withDeferredSecret,
+} from "../src/modules/deferredSecret.js"
 import * as providerProcess from "../src/modules/opSpawnRunner.js"
 import { secret } from "../src/modules/secret.js"
 import { ssh } from "../src/modules/ssh.js"
@@ -34,22 +39,33 @@ describe("provider-bound deferred credential lifecycle", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
-  it("prompts manually only on use with a safe consumer label rather than the private source or caller labels", async () => {
+  it("prompts manually only on use, labelled with the reference rather than caller labels", async () => {
     const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY")
     const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY")
-    const prompt = vi.spyOn(terminal, "promptTerminal").mockResolvedValue(FIRST)
+    const prompt = vi
+      .spyOn(terminal, "promptTerminal")
+      .mockResolvedValueOnce(FIRST)
+      .mockResolvedValueOnce(SECOND)
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true })
     Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true })
     try {
-      const handle = secret
-        .provider("manual", { labels: { "SSH certificate signer": REFERENCE } })
-        .deferred(REFERENCE)
-      expect(prompt).not.toHaveBeenCalled()
-      expect(await run(async () => withDeferredSecret(handle, consume))).toBe(FIRST)
-      expect(prompt).toHaveBeenCalledExactlyOnceWith("SSH certificate signer: ", true, {
-        abortSignal: undefined,
+      const provider = secret.provider("manual", {
+        labels: { "deploy key passphrase": "caller label", [REFERENCE]: "caller label" },
       })
-      expect(inspect(prompt.mock.calls)).not.toContain(REFERENCE)
+      const signer = provider.deferred(REFERENCE)
+      const passphrase = provider.deferred("deploy key passphrase")
+      expect(prompt).not.toHaveBeenCalled()
+      expect(
+        await run(async () => [
+          await withDeferredSecret(signer, consume),
+          await withDeferredSecret(passphrase, consume),
+        ])
+      ).toStrictEqual([FIRST, SECOND])
+      expect(prompt.mock.calls).toStrictEqual([
+        [`${REFERENCE}: `, true, { abortSignal: undefined }],
+        ["deploy key passphrase: ", true, { abortSignal: undefined }],
+      ])
+      expect(inspect(prompt.mock.calls)).not.toContain("caller label")
     } finally {
       if (stdinTty === undefined) Reflect.deleteProperty(process.stdin, "isTTY")
       else Object.defineProperty(process.stdin, "isTTY", stdinTty)
@@ -212,6 +228,27 @@ describe("provider-bound deferred credential lifecycle", () => {
     })
     expect(maskRegisteredSecrets(SECOND)).toBe(SECOND)
     expect(provider).toHaveBeenCalledTimes(2)
+  })
+
+  it("resolves a handle to its value and keeps it masked for the enclosing run", async () => {
+    const provider = vi.spyOn(providerProcess, "spawnWithInput").mockResolvedValue(FIRST)
+    const handle = secret.provider("1password").deferred(REFERENCE)
+    expect(isSecretHandle(handle)).toBe(true)
+    expect(isSecretHandle({ ...handle })).toBe(false)
+    await run(async () => {
+      expect(await resolveDeferredSecret(handle)).toBe(FIRST)
+      expect(await resolveDeferredSecret(handle)).toBe(FIRST)
+      expect(maskRegisteredSecrets(`diagnostic ${FIRST}`)).not.toContain(FIRST)
+    })
+    expect(provider).toHaveBeenCalledTimes(1)
+  })
+
+  it("recognizes handles created by another copy of the module through the shared registry", async () => {
+    vi.resetModules()
+    const otherCopy = await import("../src/modules/deferredSecret.js")
+    const handle = secret.provider("1password").deferred(REFERENCE)
+    expect(otherCopy.isSecretHandle(handle)).toBe(true)
+    expect(otherCopy.isSecretHandle({ ...handle })).toBe(false)
   })
 
   it("keeps existing resolve-only dependency injection valid without requiring deferred support", async () => {

@@ -27,9 +27,11 @@ export type SecretResolver = {
 /** Additive deferred capability; existing injectable SecretResolver implementations stay valid. */
 export type DeferredSecretResolver = SecretResolver & {
   /**
-   * Create an opaque, provider-bound handle for a secret used by a controller signer.
+   * Create an opaque, provider-bound handle for a secret that Paratix consumes itself, such as
+   * a controller signer credential or `SshConfig.passphrase`.
    * Construction performs no provider access, prewarm registration, or environment binding;
-   * resolution occurs only when a real signing operation needs the credential.
+   * resolution occurs only when the consumer actually needs the value. The `manual` provider
+   * prompts with `reference` as its label; `1password` reads `reference` through `op read`.
    */
   deferred: (reference: string) => SecretHandle
 }
@@ -104,10 +106,12 @@ function provider(name: unknown, options?: ManualSecretProviderOptions): Deferre
         key = Symbol("provider-bound deferred secret")
         deferredKeys.set(reference, key)
       }
+      // The reference is the manual prompt label, so two deferred prompts in one run stay
+      // distinguishable; caller binding labels never apply to deferred handles.
       const request =
         name === "manual"
-          ? prepareDeferredManual("SSH certificate signer", reference, false)
-          : prepareOpRequest("SSH certificate signer", reference, "ordinary-only")
+          ? prepareDeferredManual(reference, reference, false)
+          : prepareOpRequest("deferred secret", reference, "ordinary-only")
       return createSecretHandle(request, key)
     },
     resolve(bindings: Readonly<Record<string, SecretInput>>): Module {
@@ -130,7 +134,10 @@ function provider(name: unknown, options?: ManualSecretProviderOptions): Deferre
 
 /** Built-in facade for local manual and 1Password secret resolution. */
 export const secret = Object.freeze({
-  /** Select a provider; use its deferred handle only for signer credentials needed at apply time. */
+  /**
+   * Select a provider; use its deferred handle for secrets Paratix resolves only when needed,
+   * such as signer credentials or `SshConfig.passphrase`.
+   */
   provider,
   totp(reference: string): SecretTotpInput {
     if (typeof reference !== "string") throw new TypeError("TOTP reference must be a string")

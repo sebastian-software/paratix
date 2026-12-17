@@ -20,6 +20,7 @@ import {
   isSystemRebootMetaEntry,
   mergeEnvironmentFromMeta,
 } from "./meta.js"
+import { resolveDeferredSecret } from "./modules/deferredSecret.js"
 import { assertNativeBindingAvailable } from "./nativeBinding.js"
 import {
   printCommandFailure,
@@ -1159,13 +1160,16 @@ function throwIfShutdownRequested(shutdownSignal: () => NodeJS.Signals | null): 
 async function connectAndRegister(parameters: {
   definition: ServerDefinition
   options: RunOptions
+  /** The already resolved `ssh.passphrase`; replaces a configured handle. */
+  passphrase: string | undefined
   promptAbortSignal: AbortSignal
   setSsh: (c: SshConnectionImpl) => void
   shutdownSignal: () => NodeJS.Signals | null
 }): Promise<SshConnectionImpl> {
-  const { definition, options, promptAbortSignal, setSsh, shutdownSignal } = parameters
+  const { definition, options, passphrase, promptAbortSignal, setSsh, shutdownSignal } = parameters
   const sshConfig = {
     ...definition.ssh,
+    ...(passphrase === undefined ? {} : { passphrase }),
     ports: [...definition.ssh.ports],
     ...(options.reconnectTimeout == null ? {} : { reconnectTimeout: options.reconnectTimeout }),
   }
@@ -1336,16 +1340,52 @@ async function withRunSecretScopes<T>(body: () => Promise<T>): Promise<T> {
  * prompt is seen by the pre-spawn abort check of the resolving module and ends
  * the child process instead of leaving it hanging.
  *
+ * A `deferred()` handle in `ssh.passphrase` is resolved last, through the
+ * same run cache, so the connect that follows can decrypt the key without a
+ * prompt in the middle of the run.
+ *
  * @param definition - The (already filtered) server definition of this run.
+ * @returns The resolved `ssh.passphrase`, or `undefined` when none is configured.
  */
-async function prewarmRunSecrets(definition: ServerDefinition): Promise<void> {
+async function prewarmRunSecrets(definition: ServerDefinition): Promise<string | undefined> {
+  let noticePrinted = false
+  const printNotice = (): void => {
+    if (noticePrinted) return
+    noticePrinted = true
+    printInfoLine(SECRET_PREWARM_NOTICE)
+  }
   // Signal handlers run in the same run and can hold secret modules too, so
   // they are walked alongside `run`.
   await prewarmSecrets([...definition.run, ...(definition.signals ?? [])], {
-    onBeforeFirstPrewarm() {
-      printInfoLine(SECRET_PREWARM_NOTICE)
-    },
+    onBeforeFirstPrewarm: printNotice,
   })
+  return resolveSshPassphrase(definition.ssh.passphrase, printNotice)
+}
+
+/**
+ * Resolve `ssh.passphrase` to the string the connection needs.
+ *
+ * A handle resolves through `resolveDeferredSecret`, which registers the value
+ * for masking for the rest of the run. Its failure carries only the generic
+ * deferred-secret message, never a reference, value or provider output.
+ *
+ * @param passphrase - The configured passphrase.
+ * @param onBeforeResolve - Invoked once before a handle is resolved.
+ * @returns The passphrase string, or `undefined` when none is configured.
+ */
+async function resolveSshPassphrase(
+  passphrase: ServerDefinition["ssh"]["passphrase"],
+  onBeforeResolve: () => void
+): Promise<string | undefined> {
+  if (passphrase == null || typeof passphrase === "string") return passphrase
+  onBeforeResolve()
+  try {
+    return await resolveDeferredSecret(passphrase)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Deferred secret resolution failed"
+    // The cause is the generic deferred-secret error, which carries no cause itself.
+    throw new Error(`Failed to resolve ssh.passphrase: ${reason}`, { cause: error })
+  }
 }
 
 export async function runPlaybook(
@@ -1398,10 +1438,11 @@ async function runPlaybookLifecycle(
         // interaction happens right here, before any connection is opened, and
         // an unavailable provider aborts the run before remote work started.
         await assertNativeBindingAvailable()
-        await prewarmRunSecrets(definition)
+        const passphrase = await prewarmRunSecrets(definition)
         const connectedSsh = await connectAndRegister({
           definition,
           options,
+          passphrase,
           promptAbortSignal,
           setSsh(connection) {
             ssh = connection

@@ -41,17 +41,38 @@ lock file or break it by age. A failed or timed-out CA request is not automatica
 connection with the intended host CA and principal. A raw-key login is insufficient. See the
 [host-certificate guide](./host-certificates.md) for prerequisites and recovery limits.
 
-## A key file fails with `ENCRYPTED_KEY` or `UNSUPPORTED_KEY`
+## A key file fails with `ENCRYPTED_KEY`, `KEY_DECRYPT_FAILED` or `UNSUPPORTED_KEY`
 
-**Symptom:** The error ends with `[ENCRYPTED_KEY]` or `[UNSUPPORTED_KEY]`. Paratix stops after the first attempt without trying further ports; reconnect also stops immediately for these codes.
+**Symptom:** The error ends with `[ENCRYPTED_KEY]`, `[KEY_DECRYPT_FAILED]` or `[UNSUPPORTED_KEY]`. Paratix stops after the first attempt without trying further ports; reconnect also stops immediately for these codes.
 
-**Likely cause:** The private key is encrypted, has an unsupported algorithm or format, or is corrupt. DSA and hardware-backed `sk-*` private key files are unsupported. Supported files are unencrypted PEM/OpenSSH text for Ed25519, RSA, or ECDSA; see the [key requirements](../../packages/ssh-native/README.md#authentication-and-key-formats).
+**Likely cause:** `ENCRYPTED_KEY` means the key is encrypted and `ssh.passphrase` is missing. `KEY_DECRYPT_FAILED` means the passphrase is wrong or the key file is corrupted. `UNSUPPORTED_KEY` means an unsupported algorithm or format, or a corrupt file. DSA and hardware-backed `sk-*` private key files are unsupported. Supported files are PEM/OpenSSH text for Ed25519, RSA, or ECDSA; see the [key requirements](../../packages/ssh-native/README.md#authentication-and-key-formats).
 
 **Diagnose:** Check the configured `ssh.privateKey` path and identify its format locally without printing key material into logs.
 
-**Fix:** For an encrypted key, load it into a working SSH agent and omit both `privateKey` and `certificate`. For an unsupported file, configure a supported key or use an agent that can sign with the intended identity. `passwordFallback: true` cannot be combined with `privateKey` and does not recover a rejected key file.
+**Fix:** For an encrypted key, set `ssh.passphrase`, preferably as a `secret.provider(...).deferred(...)` handle, or load the key into a working SSH agent and omit `privateKey`, `certificate` and `passphrase`. Check the passphrase for `KEY_DECRYPT_FAILED`; the message never contains it. For an unsupported file, configure a supported key or use an agent that can sign with the intended identity. `passwordFallback: true` cannot be combined with `privateKey` and does not recover a rejected key file.
 
 **Verify:** Rerun with the corrected authentication configuration and confirm that the first connection succeeds.
+
+## A key rotation check fails
+
+**Symptom:** `ssh.verifyLogin` fails with an error of the form `[ssh.verifyLogin: <user> SHA256:<new> (replaces SHA256:<old>)] on <host>:<port>: <cause>`, or `ssh.authorizedKeys` with `sameOptionsAs` refuses to write.
+
+**Likely cause and fix**, by the text after the target:
+
+- `new key is not installed in authorized_keys`: the `ssh.authorizedKeys` step for the new key is missing or runs after `ssh.verifyLogin`. Declare it first. A dry-run reports `skipped` instead.
+- `account <user> does not exist or has no safe home directory`: the account is missing on the target, or its home directory from `getent passwd` is not an absolute path other than `/`. Create the account first or fix its home directory.
+- `login rejected for <user> with key SHA256:...`: the server refused the new key. If the text mentions `from=`, the option of the new key line may exclude the controller's address. Also check `PubkeyAcceptedAlgorithms`, `AllowUsers` and the file permissions of the account. The check never uses the agent, so an authorized old key in the agent does not help.
+- `wrong identity: the server accepted ...`: the file in `privateKey` does not belong to `publicKey`. Fix the pair. The check ran no command on that login.
+- `wrong account: id -un printed ...`: the account runs a forced command, `ForceCommand` or a restricted shell. Set `loginOnly: true`. Note that the forced command may already have run; the sudo test and the sudo password were skipped.
+- `the line of the new key carries command=, ... set loginOnly: true`: set `loginOnly: true`.
+- `host key verification failed`: the check connection saw a different host key than the main connection. Paratix writes nothing to `known_hosts` in that case. Investigate the server before continuing.
+- `sudo test failed (exit code ...)`: the account cannot run `sudo`. Without a known sudo password the test used `sudo -n true`. `sudo: true` works only for the account of the server definition.
+- `passphrase could not be resolved`, or a key error ending in `[ENCRYPTED_KEY]` or `[KEY_DECRYPT_FAILED]`: provide or correct `passphrase`.
+- `sameOptionsAs` failure naming option names: the declared `options` differ from the existing line of the old key on the host. Align the options, or set `allowOptionChange: true` if the change is intended.
+
+**Diagnose:** Run with `--verbose`, and check the `authorized_keys` line of the new key and the sshd log on the target.
+
+**Verify:** Rerun the stage. See the [key rotation guide](./key-rotation.md) for the order of the steps and the way back after a failed removal.
 
 ## A user certificate fails
 

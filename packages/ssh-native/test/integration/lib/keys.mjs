@@ -2,9 +2,11 @@
 // private temp directory. Nothing here is checked in; the runner removes
 // the directory after the run.
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
+import { sshFingerprint } from "../../helpers/fingerprint.mjs"
 import { generateDsaKey } from "./dsa-key.mjs"
 import { runTool } from "./tools.mjs"
 
@@ -29,8 +31,10 @@ const SSH_KEYGEN = "ssh-keygen"
  * @property {Record<"expired" | "future" | "host" | "untrusted" | "wrongPrincipal", string>} invalidCertificates certificate paths
  * @property {Record<"ed25519" | "p384" | "p521", string>} keys authorized key paths
  * @property {string} unauthorizedKey a valid key that is not authorized
- * @property {string} encryptedKey a passphrase-protected ed25519 key
- * @property {string} encryptedKeyPassphrase its passphrase
+ * @property {string} encryptedKey a passphrase-protected ed25519 key (`encryptedKeys.ed25519`)
+ * @property {Record<"ed25519" | "p384", string>} encryptedKeys authorized passphrase-protected keys
+ * @property {string} encryptedCertKey passphrase-protected ed25519 key with `<key>-cert.pub` for `filePrincipal`
+ * @property {string} encryptedKeyPassphrase the passphrase of every encrypted key
  * @property {string} dsaOpensshKey DSA key in openssh-key-v1 format
  * @property {string} dsaPkcs8Key DSA key as PKCS#8 PEM
  * @property {string} authorizedKeys the authorized_keys file
@@ -53,6 +57,15 @@ export async function publicKeyBase64(path) {
   const line = await readFile(path, "utf8")
   const [, blob] = line.trim().split(/\s+/v)
   return blob
+}
+
+/**
+ * @param path a `.pub` file (for a certificate: its certified key's `.pub`)
+ * @returns the OpenSSH `SHA256:` fingerprint of its public key blob
+ */
+export function publicKeyFingerprint(path) {
+  const [, blob] = readFileSync(path, "utf8").trim().split(/\s+/v)
+  return sshFingerprint(Buffer.from(blob, "base64"))
 }
 
 /**
@@ -176,6 +189,30 @@ async function generateFileCertificateKeys(dir, options) {
 
 /**
  * @param dir fixture directory
+ * @param options trusted ed25519 CA, approved principal and key passphrase
+ * @returns the encrypted private key path, with its certificate beside it
+ */
+async function generateEncryptedCertificateKey(dir, options) {
+  const { filePrincipal, passphrase, userCa } = options
+  const encryptedCertKey = join(dir, "cert_file_encrypted_ed25519")
+  await keygen(encryptedCertKey, ["-t", "ed25519", "-N", passphrase])
+  await runTool(SSH_KEYGEN, [
+    "-q",
+    "-s",
+    userCa,
+    "-I",
+    "ssh-native-it-file-encrypted",
+    "-n",
+    filePrincipal,
+    "-V",
+    "-5m:+1d",
+    `${encryptedCertKey}.pub`,
+  ])
+  return encryptedCertKey
+}
+
+/**
+ * @param dir fixture directory
  * @param options authorities, approved principal and matching private key
  * @returns paths for local failures and server rejection cases
  */
@@ -213,9 +250,10 @@ async function generateInvalidCertificates(dir, options) {
 
 /**
  * @param dir fixture directory
+ * @param passphrase passphrase of the encrypted keys
  * @returns paths of the authorized and the other client keys
  */
-async function generateClientKeys(dir) {
+async function generateClientKeys(dir, passphrase) {
   const keys = {
     ed25519: join(dir, "key_ed25519"),
     p384: join(dir, "key_ecdsa_p384"),
@@ -226,10 +264,14 @@ async function generateClientKeys(dir) {
   await keygen(keys.p521, ["-t", "ecdsa", "-b", "521", "-N", ""])
   const unauthorizedKey = join(dir, "key_unauthorized")
   await keygen(unauthorizedKey, ["-t", "ed25519", "-N", ""])
-  const encryptedKey = join(dir, "key_encrypted")
-  const encryptedKeyPassphrase = randomBytes(18).toString("base64url")
-  await keygen(encryptedKey, ["-t", "ed25519", "-N", encryptedKeyPassphrase])
-  return { encryptedKey, encryptedKeyPassphrase, keys, unauthorizedKey }
+  // OpenSSH format, aes256-ctr with bcrypt-pbkdf: what `ssh-keygen -N` writes.
+  const encryptedKeys = {
+    ed25519: join(dir, "key_encrypted"),
+    p384: join(dir, "key_encrypted_ecdsa_p384"),
+  }
+  await keygen(encryptedKeys.ed25519, ["-t", "ed25519", "-N", passphrase])
+  await keygen(encryptedKeys.p384, ["-t", "ecdsa", "-b", "384", "-N", passphrase])
+  return { encryptedKey: encryptedKeys.ed25519, encryptedKeys, keys, unauthorizedKey }
 }
 
 /**
@@ -256,11 +298,19 @@ export async function generateFixtures(dir, principal) {
   const { hostCaBase64, hostCertificate, hostKey, userCa } = await generateAuthorities(dir)
   const cert = await generateCertificateKey(dir, userCa, principal)
   const fileCertificates = await generateFileCertificates(dir, userCa, principal)
-  const client = await generateClientKeys(dir)
+  const encryptedKeyPassphrase = randomBytes(18).toString("base64url")
+  const encryptedCertKey = await generateEncryptedCertificateKey(dir, {
+    filePrincipal: fileCertificates.filePrincipal,
+    passphrase: encryptedKeyPassphrase,
+    userCa,
+  })
+  const client = await generateClientKeys(dir, encryptedKeyPassphrase)
   const dsa = await writeDsaKeys(dir)
   const authorizedKeys = join(dir, "authorized_keys")
   const lines = await Promise.all(
-    Object.values(client.keys).map((path) => readFile(`${path}.pub`, "utf8"))
+    [...Object.values(client.keys), ...Object.values(client.encryptedKeys)].map((path) =>
+      readFile(`${path}.pub`, "utf8")
+    )
   )
   await writeFile(authorizedKeys, lines.join(""), { mode: PUBLIC })
   return {
@@ -271,6 +321,8 @@ export async function generateFixtures(dir, principal) {
     authorizedKeys,
     certPrincipal: principal,
     dir,
+    encryptedCertKey,
+    encryptedKeyPassphrase,
     hostCaBase64,
     hostCertificate,
     hostKey,

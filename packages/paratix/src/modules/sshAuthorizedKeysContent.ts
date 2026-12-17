@@ -9,6 +9,7 @@
  */
 import {
   advancePastAuthorizedKeyOptions,
+  type AuthorizedKeyOptionEntry,
   parseAuthorizedKeyOptionEntries,
 } from "./sshAuthorizedKeyOptions.js"
 import { type AuthorizedKeyIdentity, isStrictBase64 } from "./sshPublicKeyValidation.js"
@@ -19,11 +20,33 @@ export type AuthorizedKeysLine =
   | { kind: "ignored" }
   | { kind: "unparseable" }
 
+/**
+ * The `sameOptionsAs` guard of a `present` target: the declared options must
+ * equal the options of the existing line of another key (the old key during a
+ * rotation) before any line is written.
+ */
+export type SameOptionsGuard = {
+  /** Skip the comparison: the operator changes the options deliberately. */
+  allowOptionChange: boolean
+  /** The declared option block in its Latin-1 file form, `""` for none. */
+  declaredOptionBlock: string
+  /** Key type and blob of the comparison key. */
+  identity: AuthorizedKeyIdentity
+}
+
+/** Why the `sameOptionsAs` guard refuses to write. Never carries option values. */
+export type SameOptionsViolation =
+  | { lineNumber: number; reason: "unreadable" }
+  | { optionNames: string[]; reason: "mismatch" }
+  | { reason: "variants"; variantCount: number }
+
 /** Desired state of the managed entry. `line` is the Latin-1 form of the target line. */
 export type AuthorizedKeysTarget = {
   identity: AuthorizedKeyIdentity
   line: string
   optionsProvided: boolean
+  /** Optional `sameOptionsAs` guard; only for `present`. */
+  sameOptions?: SameOptionsGuard
   state: "absent" | "present"
 }
 
@@ -33,6 +56,15 @@ export type AuthorizedKeysContentPlan =
   | { kind: "conflict"; lineNumber: number }
   | { kind: "converged" }
   | { kind: "options-guard"; optionNames: string[] }
+  | { kind: "same-options-guard"; violation: SameOptionsViolation }
+
+/** The lines of one key blob, as `ssh.authorizedKeys` would match them. */
+export type AuthorizedKeyEntries = {
+  /** 1-based number of the first line that references the blob but cannot be matched safely. */
+  conflictLineNumber: null | number
+  /** Option blocks of the matching lines in file order; `""` for option-free lines. */
+  optionBlocks: string[]
+}
 
 const LEADING_BLANKS_PATTERN = /^[ \t]+/v
 const KEY_FIELDS_PATTERN = /^(?<keyType>[^ \t]+)[ \t]+(?<blob>[^ \t]+)/v
@@ -233,6 +265,119 @@ function presentPlan(
   return { content: joinKeptLines(classified, kept), kind: "rewrite" }
 }
 
+/**
+ * Canonical form of one option for the set comparison: the name lower-cased
+ * like sshd treats it, the dequoted value byte-exact.
+ *
+ * @param entry - A parsed option entry.
+ * @returns A string that equals another one exactly when both options are the same.
+ */
+function optionKey(entry: AuthorizedKeyOptionEntry): string {
+  return JSON.stringify([entry.name.toLowerCase(), entry.value ?? null])
+}
+
+/**
+ * Parse an option block into the list of its canonical options, in the order
+ * and with the multiplicity of the block.
+ *
+ * @param optionBlock - An option block, `""` for none.
+ * @returns The list, or `null` when the block cannot be parsed.
+ */
+function optionListOf(optionBlock: string): null | string[] {
+  if (optionBlock.length === 0) return []
+  const entries = parseAuthorizedKeyOptionEntries(optionBlock)
+  return entries === null ? null : entries.map((entry) => optionKey(entry))
+}
+
+/**
+ * Signature of an option list. sshd applies `restrict` and the flags that
+ * re-enable a capability in order, so a block with `restrict` keeps its order;
+ * every other block compares order-independently. Multiplicity always counts.
+ *
+ * @param options - The canonical options of one block.
+ * @returns A string that is equal for two blocks exactly when they are equivalent.
+ */
+function optionSetSignature(options: readonly string[]): string {
+  const ordered = options.some((option) => option === optionKey({ name: "restrict" }))
+  return JSON.stringify(ordered ? options : options.toSorted())
+}
+
+/**
+ * Names (never values) of the options that differ between two sets.
+ *
+ * @param declared - The declared options.
+ * @param existing - The options on the host.
+ * @returns Sorted, de-duplicated option names; unsafe names are reported generically.
+ */
+function differingOptionNames(declared: readonly string[], existing: readonly string[]): string[] {
+  const declaredSet = new Set(declared)
+  const existingSet = new Set(existing)
+  const differing = [
+    ...declared.filter((option) => !existingSet.has(option)),
+    ...existing.filter((option) => !declaredSet.has(option)),
+  ]
+  // Same options, but another order or multiplicity: name every option.
+  if (differing.length === 0) differing.push(...declared, ...existing)
+  const names = differing.map((option) => {
+    const parsed: unknown = JSON.parse(option)
+    const name: unknown = Array.isArray(parsed) ? parsed[0] : undefined
+    return typeof name === "string" && SAFE_OPTION_NAME_PATTERN.test(name)
+      ? name
+      : UNRECOGNIZED_OPTION_SYNTAX
+  })
+  return [...new Set(names)].toSorted()
+}
+
+/**
+ * Compare the declared options with the existing line of the comparison key.
+ * Without a line of that key the guard is inactive.
+ *
+ * @param content - The current content as Latin-1 string.
+ * @param guard - The `sameOptionsAs` guard.
+ * @returns The violation, or `null` when the options match or the key is missing.
+ */
+function sameOptionsViolation(
+  content: string,
+  guard: SameOptionsGuard
+): null | SameOptionsViolation {
+  const classified = classifyContent(content, guard.identity)
+  if (classified.conflictIndex !== null) {
+    return { lineNumber: classified.conflictIndex + 1, reason: "unreadable" }
+  }
+  const variants = new Map<string, string[]>()
+  for (const { index, optionBlock } of classified.matches) {
+    const options = optionListOf(optionBlock)
+    if (options === null) return { lineNumber: index + 1, reason: "unreadable" }
+    variants.set(optionSetSignature(options), options)
+  }
+  if (variants.size === 0) return null
+  if (variants.size > 1) return { reason: "variants", variantCount: variants.size }
+  const [existing] = variants.values()
+  // The serializer only emits parseable blocks; an empty list is the safe fallback.
+  const declared = optionListOf(guard.declaredOptionBlock) ?? []
+  if (optionSetSignature(declared) === optionSetSignature(existing)) return null
+  return { optionNames: differingOptionNames(declared, existing), reason: "mismatch" }
+}
+
+/**
+ * Find the lines of one key blob without planning a change.
+ *
+ * @param content - The current content as Latin-1 string, or `null` when the file is missing.
+ * @param identity - The key blob to look up.
+ * @returns The matching option blocks and the first conflicting line, if any.
+ */
+export function authorizedKeyEntries(
+  content: null | string,
+  identity: AuthorizedKeyIdentity
+): AuthorizedKeyEntries {
+  if (content === null) return { conflictLineNumber: null, optionBlocks: [] }
+  const classified = classifyContent(content, identity)
+  return {
+    conflictLineNumber: classified.conflictIndex === null ? null : classified.conflictIndex + 1,
+    optionBlocks: classified.matches.map(({ optionBlock }) => optionBlock),
+  }
+}
+
 function absentPlan(classified: ClassifiedContent): AuthorizedKeysContentPlan {
   const { lines, matches } = classified
   if (matches.length === 0) return { kind: "converged" }
@@ -255,6 +400,11 @@ function absentPlan(classified: ClassifiedContent): AuthorizedKeysContentPlan {
  * parsed, or the same blob under another key type, blocks both states.
  * `cert-authority` lines are kept unchanged like unrelated lines.
  *
+ * With a `sameOptionsAs` guard, `present` first compares the declared options
+ * with the existing line of the comparison key, so a weaker line is never
+ * written; check and dry-run see the same refusal. A missing comparison key
+ * leaves the guard inactive; `allowOptionChange` skips the comparison.
+ *
  * @param content - The current content as Latin-1 string, or `null` when the file is missing.
  * @param target - The desired entry.
  * @returns The plan; `rewrite` carries the complete new content.
@@ -272,5 +422,11 @@ export function planAuthorizedKeysContent(
   if (classified.conflictIndex !== null) {
     return { kind: "conflict", lineNumber: classified.conflictIndex + 1 }
   }
-  return target.state === "present" ? presentPlan(classified, target) : absentPlan(classified)
+  if (target.state === "absent") return absentPlan(classified)
+  const guard = target.sameOptions
+  if (guard !== undefined && !guard.allowOptionChange) {
+    const violation = sameOptionsViolation(content, guard)
+    if (violation !== null) return { kind: "same-options-guard", violation }
+  }
+  return presentPlan(classified, target)
 }

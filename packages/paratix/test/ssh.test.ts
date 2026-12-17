@@ -1836,7 +1836,7 @@ describe("SshConnectionImpl", () => {
       expect(connectTransport).toHaveBeenCalledOnce()
     })
 
-    it.each(["ENCRYPTED_KEY", "UNSUPPORTED_KEY"] as const)(
+    it.each(["ENCRYPTED_KEY", "KEY_DECRYPT_FAILED", "UNSUPPORTED_KEY"] as const)(
       "stops immediately for %s, including reconnect",
       async (code) => {
         const failure = new TransportError(code, new Error(`Cannot read key [${code}]`))

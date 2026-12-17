@@ -87,6 +87,7 @@ export type {
   StepCaHostCertificateSignerOptions,
   TrustedUserCaOptions,
   UnifiedDiffOptions,
+  VerifyLoginOptions,
 } from "./modules/index.js"
 export type { PodmanLoginOptions, PodmanOptions } from "./modules/podman.js"
 export { recipe } from "./recipe.js"

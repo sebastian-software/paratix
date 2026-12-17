@@ -4,6 +4,14 @@ This page lists only confirmed changes that require action in an existing projec
 
 ## `paratix`
 
+### Key rotation and key passphrases
+
+**Before:** An encrypted private key file failed with `ENCRYPTED_KEY`, and an encrypted PKCS#8 file without a passphrase could report `UNSUPPORTED_KEY`. `rsync.sync` ran with any `ssh` settings. A manual prompt created with `secret.provider("manual").deferred(reference)` was labelled "SSH certificate signer".
+
+**Now:** `ssh.passphrase` (a string or a `deferred()` handle) decrypts an encrypted `privateKey`, also together with `certificate`. Without it, an encrypted file, including encrypted PKCS#8, reports `ENCRYPTED_KEY` with the message "the private key is encrypted; set the passphrase option to decrypt it". A wrong passphrase or a corrupted file reports the new code `KEY_DECRYPT_FAILED`, which stops after the first attempt like `ENCRYPTED_KEY` and `UNSUPPORTED_KEY`. `rsync.sync` aborts before starting when `ssh.passphrase` is configured; without a passphrase nothing changes. A manual prompt for a deferred handle now shows the `reference` as its label. `ssh.authorizedKeys` gains `sameOptionsAs` and `allowOptionChange`, and the new module `ssh.verifyLogin` proves a login with a new key.
+
+**Upgrade:** Add `passphrase` to use an encrypted key file instead of loading it into an agent. Update automation that matches `UNSUPPORTED_KEY` for encrypted keys or the old "SSH certificate signer" prompt label, and treat `KEY_DECRYPT_FAILED` like the other first-attempt key errors. For a server definition that uses `rsync.sync`, keep an unencrypted deploy key or an agent identity without `passphrase`. To rotate login keys, follow the [key rotation guide](./key-rotation.md).
+
 ### 0.24.0: native SSH transport and authentication changes
 
 **Before:** Paratix used `ssh2` at runtime, could prompt for a password after key-file authentication failed, and accepted key files together with `passwordFallback` or `agentForward`.

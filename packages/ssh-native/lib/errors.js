@@ -28,6 +28,7 @@ const ERROR_CODES = Object.freeze([
   "SFTP_STATUS",
   "UNSUPPORTED_KEY",
   "ENCRYPTED_KEY",
+  "KEY_DECRYPT_FAILED",
   "INTERNAL",
 ])
 

@@ -241,6 +241,7 @@ const ALL_NATIVE_CODES: ErrorCode[] = [
   "ENCRYPTED_KEY",
   "HOST_KEY_REJECTED",
   "INTERNAL",
+  "KEY_DECRYPT_FAILED",
   "PROTOCOL",
   "SFTP_STATUS",
   "TIMEOUT",
@@ -414,6 +415,33 @@ describe("native transport", () => {
       ])
     })
 
+    it("reports the accepted client identity from the session's authInfo (#315)", async () => {
+      const unconnected = createNativeTransport()
+      expect(unconnected.clientIdentity?.()).toBeUndefined()
+
+      const session = new FakeNativeSession()
+      Object.assign(session, {
+        authInfo: {
+          algorithm: "ecdsa-sha2-nistp384",
+          attempts: 1,
+          identityKind: "key",
+          method: "publickey",
+          publicKeyFingerprint: "SHA256:newkeyfingerprint",
+        },
+      })
+      const { transport } = await connected(session)
+      expect(transport.clientIdentity?.()).toStrictEqual({
+        fingerprint: "SHA256:newkeyfingerprint",
+        identityKind: "key",
+        method: "publickey",
+      })
+
+      const passwordSession = new FakeNativeSession()
+      Object.assign(passwordSession, { authInfo: { attempts: 0, method: "password" } })
+      const { transport: passwordTransport } = await connected(passwordSession)
+      expect(passwordTransport.clientIdentity?.()).toStrictEqual({ method: "password" })
+    })
+
     it("rejects a second connect on the same object with INTERNAL", async () => {
       const { transport } = await connected()
       expectTransportError(await rejection(transport.connect(baseOptions)), "INTERNAL")
@@ -542,6 +570,47 @@ describe("native transport", () => {
       expect(contentAtCall).toBe(original.toString())
       expect(key.equals(original)).toBe(true)
       expect(handedOver?.every((byte) => byte === 0)).toBe(true)
+    })
+
+    it.each(["success", "reject"] as const)(
+      "hands a zero-filled copy of the passphrase to the binding on %s and keeps the caller's buffer",
+      async (outcome) => {
+        const passphrase = Buffer.from("transport passphrase 4711")
+        let handedOver: Buffer | undefined
+        let contentAtCall = ""
+        binding.connect.mockImplementationOnce(async (options) => {
+          handedOver = options.passphrase
+          contentAtCall = options.passphrase?.toString() ?? ""
+          await nextTurn()
+          if (outcome === "reject") {
+            throw nativeError("KEY_DECRYPT_FAILED", "wrong passphrase or corrupt key file")
+          }
+          return new FakeNativeSession().api
+        })
+        const [result] = await Promise.allSettled([
+          createNativeTransport().connect({ ...baseOptions, passphrase, privateKey: "key" }),
+        ])
+        const expected: Record<string, object> = {
+          reject: { reason: { transportCode: "KEY_DECRYPT_FAILED" }, status: "rejected" },
+          success: { status: "fulfilled" },
+        }
+        expect(result).toMatchObject(expected[outcome])
+        expect(handedOver).not.toBe(passphrase)
+        expect(contentAtCall).toBe("transport passphrase 4711")
+        expect(handedOver?.every((byte) => byte === 0)).toBe(true)
+        expect(passphrase.toString()).toBe("transport passphrase 4711")
+      }
+    )
+
+    it("omits the passphrase option when none is configured", async () => {
+      let hasPassphrase = true
+      binding.connect.mockImplementationOnce(async (options) => {
+        hasPassphrase = "passphrase" in options
+        await nextTurn()
+        return new FakeNativeSession().api
+      })
+      await createNativeTransport().connect({ ...baseOptions, privateKey: "key" })
+      expect(hasPassphrase).toBe(false)
     })
 
     it("passes a string key and the password as buffers", async () => {

@@ -1,6 +1,6 @@
 //! Secret buffers of the binding.
 //!
-//! Private keys, passwords, exec stdin (including the `stdin` option that
+//! Private keys, key passphrases, passwords, exec stdin (including the `stdin` option that
 //! Paratix uses for sudo passwords) and keyboard-interactive answers are
 //! copied out of the JS buffers synchronously and live in `Zeroizing`
 //! containers here; the JS wrapper zero-fills its own buffers right after the

@@ -131,7 +131,7 @@ await session.close() // or session.destroy() right before process.exit()
   covers TCP, handshake, verification and login; a verifier that never settles ends with `TIMEOUT`.
   An `AbortSignal` ends a pending connect with `ABORTED`; an already aborted signal does so without
   opening TCP. `agentForward: true` bridges server-opened agent channels to `agent`.
-- `privateKey`, `certificate`, `password`, the exec `stdin` option and every Buffer written to `stdin` are
+- `privateKey`, `passphrase`, `certificate`, `password`, the exec `stdin` option and every Buffer written to `stdin` are
   zero-filled by the binding in every path, including success. A stdin chunk is zero-filled once the
   binding copied it, immediately if `stdin` no longer accepts data, and on exit, `cancel()` or
   destroy if it is still queued.
@@ -140,6 +140,11 @@ await session.close() // or session.destroy() right before process.exit()
   notification), `exec()`, `sftp()`, `close()` (graceful, at most about 5 s before the socket is
   shut down; open exec channels then end with `disconnected: true`), the synchronous `destroy()` (safe right before `process.exit()`, releases the event loop) and the
   diagnostics `channelStats()`. An open connection keeps the Node event loop alive.
+- `authInfo` names the login `method`. For agent and key-file logins it also holds `identityKind`
+  (`key` or `certificate`), the signature `algorithm` and `publicKeyFingerprint`: the
+  `SHA256:` fingerprint (unpadded base64, as `ssh-keygen -l` prints it) of the public key the
+  server accepted. For a certificate it is the fingerprint of the certified public key, not of
+  the certificate; for agent logins it is the agent identity that succeeded.
 - `ExecChannel`: `stdout` (with backpressure), `stderr`, `stdin`, `exit`, `cancel()` and
   `close()`. `exit` resolves exactly once with `{ code, signal, disconnected }` after all stdout and
   stderr data. `signal` is the raw name, for example `TERM`. When the connection is lost, the session
@@ -161,13 +166,24 @@ stderr clean.
 
 ## Authentication and key formats
 
-Private key files must be unencrypted UTF-8 text in PEM or OpenSSH format. The binding supports
-Ed25519, RSA, and ECDSA (P-256, P-384, P-521). Supported encodings include OpenSSH private keys,
-RSA PEM, and PKCS#8 PEM for supported algorithms.
+Private key files must be UTF-8 text in PEM or OpenSSH format. The binding supports Ed25519, RSA,
+and ECDSA (P-256, P-384, P-521). Supported encodings include OpenSSH private keys, RSA PEM, and
+PKCS#8 PEM for supported algorithms.
 
-- Encrypted private key files fail with `ENCRYPTED_KEY`; the binding has no passphrase option.
-  Load a passphrase-protected key into a working SSH agent and omit Paratix's `privateKey` and
-  `certificate` options.
+- Encrypted private key files need `passphrase: Buffer` next to `privateKey`. Supported are the
+  OpenSSH format as written by `ssh-keygen -N`, encrypted PKCS#8 PEM
+  (`BEGIN ENCRYPTED PRIVATE KEY`) and traditional RSA PEM (`BEGIN RSA PRIVATE KEY`) encrypted
+  with AES-128-CBC. The passphrase must be valid UTF-8; other bytes fail like a wrong passphrase. `passphrase` without
+  `privateKey` throws `TypeError`; `connect` zero-fills it in every path, like `privateKey`. A
+  `passphrase` given for an unencrypted file is ignored, as OpenSSH does.
+- Other traditional encrypted PEM files (`Proc-Type: 4,ENCRYPTED`), such as an encrypted EC PEM or
+  an RSA PEM with AES-256-CBC or DES-EDE3-CBC, fail with `UNSUPPORTED_KEY` (detail
+  `encrypted-pem`) with or without `passphrase`; convert them with `ssh-keygen -p`.
+- An encrypted file without `passphrase` fails with `ENCRYPTED_KEY`. With a `passphrase` that does
+  not decrypt it (wrong passphrase or corrupted file) it fails with `KEY_DECRYPT_FAILED`. Neither
+  message contains the passphrase or key material. Key files are decoded and decrypted before TCP
+  opens, off the async runtime, so these errors appear even when the host is unreachable; an
+  `AbortSignal` ends the wait, `readyTimeout` does not cover decoding.
 - DSA (`ssh-dss`) files, hardware-backed security-key (`sk-*`) files, unsupported algorithms,
   binary files, and corrupt or unrecognized formats fail with `UNSUPPORTED_KEY`.
 - Agent authentication delegates signing to the agent and can use user certificates. These
@@ -182,7 +198,8 @@ For file-based user-certificate authentication, pass `certificate: Buffer` conta
 certificate text alongside `privateKey: Buffer`. `certificate` requires `privateKey` without an
 `agent`; invalid combinations throw `TypeError`. Before TCP, the binding checks format, user
 certificate type, issuer signature, key match, and validity against the controller clock.
-Encrypted/unsupported private-key decoding still returns `ENCRYPTED_KEY`/`UNSUPPORTED_KEY`.
+`passphrase` decrypts an encrypted private key on this path too; key decoding still returns
+`ENCRYPTED_KEY`, `KEY_DECRYPT_FAILED` or `UNSUPPORTED_KEY` before TCP.
 RSA user certificates negotiate RSA-SHA2 without enabling legacy `ssh-rsa`.
 
 The issuer signature check does not establish CA trust. The server decides authorization through
@@ -201,7 +218,7 @@ does not pass the agent again. `privateKey` with `passwordFallback: true` is rej
 
 Paratix requires a working agent for `agentForward: true`. Combining it with `privateKey` is a
 configuration error. A missing or unusable agent, or a failed agent login, aborts before any
-password prompt. `ENCRYPTED_KEY` and `UNSUPPORTED_KEY` stop Paratix after the first attempt,
+password prompt. `ENCRYPTED_KEY`, `KEY_DECRYPT_FAILED` and `UNSUPPORTED_KEY` stop Paratix after the first attempt,
 including during reconnect; trying another port cannot fix the key.
 
 ## Errors
@@ -221,7 +238,8 @@ secrets:
 | `DISCONNECTED`        | the connection is closed or was lost                                                                        |
 | `SFTP_STATUS`         | the SFTP server returned an error status; `sftpStatus` holds its code                                       |
 | `UNSUPPORTED_KEY`     | the private key type or format is not supported                                                             |
-| `ENCRYPTED_KEY`       | the private key is encrypted (passphrases are not supported)                                                |
+| `ENCRYPTED_KEY`       | the private key is encrypted and no `passphrase` was given                                                  |
+| `KEY_DECRYPT_FAILED`  | the encrypted private key could not be decrypted with `passphrase` (wrong passphrase or corrupted file)     |
 | `INTERNAL`            | a bug in the binding, including a caught panic                                                              |
 
 Local certificate validation returns `AUTH_FAILED` with `detail` exactly `certificate-invalid`
@@ -249,9 +267,10 @@ text is discarded. Invalid arguments (wrong types, missing credentials) throw a 
   connection that drops while stdout is paused still ends the channel. stderr has no bound of its own: it
   flows into a JS buffer, even without a reader, but only while stdout flows, and a very large
   unread stderr uses memory.
-- **russh keeps its own, non-zeroized copies of secrets.** The binding holds private keys,
-  passwords, exec stdin and keyboard-interactive answers in zeroizing buffers, but russh copies
-  them: the key while decoding (`String`/`Vec`), keyboard-interactive answers (`Vec<String>` in
+- **russh keeps its own, non-zeroized copies of secrets.** The binding holds private keys, key
+  passphrases, passwords, exec stdin and keyboard-interactive answers in zeroizing buffers, but russh copies
+  them: the key while decoding (`String`/`Vec`), the passphrase and decrypted key material while
+  decrypting (legacy PEM in particular), keyboard-interactive answers (`Vec<String>` in
   `Msg::AuthInfoResponse`) and stdin (`Bytes` in `ChannelMsg::Data`).
 - **Panics inside tasks of russh-sftp** surface as `DISCONNECTED`, not `INTERNAL`. Panics at the
   binding's own entry points become `INTERNAL`; a panic during an unwind still aborts the process.

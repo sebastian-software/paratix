@@ -7,9 +7,11 @@ import {
   resolveAuthorizedKeysAccount,
 } from "./sshAuthorizedKeysAccount.js"
 import {
+  authorizedKeyEntries,
   type AuthorizedKeysContentPlan,
   type AuthorizedKeysTarget,
   planAuthorizedKeysContent,
+  type SameOptionsViolation,
 } from "./sshAuthorizedKeysContent.js"
 import { readAuthorizedKeys, writeAuthorizedKeysStagingFile } from "./sshAuthorizedKeysFile.js"
 import {
@@ -19,6 +21,7 @@ import {
   prepareAuthorizedKeysDirectory,
   type VerifiedSshDirectory,
 } from "./sshAuthorizedKeysReplace.js"
+import { authorizedKeyFingerprint } from "./sshPublicKeyValidation.js"
 
 const MUTATION_EXEC_OPTS = { ignoreExitCode: true, silent: true } as const
 
@@ -36,7 +39,7 @@ function isSafeAuthorizedKeysHome(home: string): boolean {
   )
 }
 
-async function resolveHome(conn: SshConnection, user: string): Promise<string> {
+export async function resolveHome(conn: SshConnection, user: string): Promise<string> {
   const home = await conn.output(`getent passwd ${shellQuote(user)} | cut -d: -f6`)
   if (!isSafeAuthorizedKeysHome(home)) {
     throw new Error(`[ssh.authorizedKeys: ${user}] failed to resolve a safe home directory`)
@@ -66,7 +69,7 @@ async function resolveHome(conn: SshConnection, user: string): Promise<string> {
  * @param user - The target user.
  * @returns The user's primary group name.
  */
-async function resolvePrimaryGroup(conn: SshConnection, user: string): Promise<string> {
+export async function resolvePrimaryGroup(conn: SshConnection, user: string): Promise<string> {
   const result = await conn.exec(`id -gn ${shellQuote(user)}`, MUTATION_EXEC_OPTS)
   if (result.code !== 0) return user
   const primaryGroup = result.stdout.trim()
@@ -74,7 +77,7 @@ async function resolvePrimaryGroup(conn: SshConnection, user: string): Promise<s
   return primaryGroup
 }
 
-function isUnsafeAuthorizedKeysHomeError(error: unknown, user: string): error is Error {
+export function isUnsafeAuthorizedKeysHomeError(error: unknown, user: string): error is Error {
   return (
     error instanceof Error &&
     error.message === `[ssh.authorizedKeys: ${user}] failed to resolve a safe home directory`
@@ -176,7 +179,7 @@ function stepFailure(
  * @param parameters.user - The target user.
  * @returns The account, or a structured failure.
  */
-async function resolveAccountOrFailure(
+export async function resolveAccountOrFailure(
   conn: SshConnection,
   parameters: { home: string; label: string; user: string }
 ): Promise<{ account: AuthorizedKeysAccount } | { failure: ModuleResult }> {
@@ -242,17 +245,67 @@ async function rewriteAuthorizedKeys(
 }
 
 /**
+ * Describe a `sameOptionsAs` refusal. Names the option names and both
+ * fingerprints, never option values such as `command=`.
+ *
+ * @param violation - The refusal reason.
+ * @param target - The target with its `sameOptionsAs` guard.
+ * @returns The message after the module label.
+ */
+function sameOptionsViolationMessage(
+  violation: SameOptionsViolation,
+  target: AuthorizedKeysTarget
+): string {
+  const newKey = authorizedKeyFingerprint(target.identity)
+  const oldKey =
+    target.sameOptions === undefined
+      ? "(unknown)"
+      : authorizedKeyFingerprint(target.sameOptions.identity)
+  const override = "or set allowOptionChange: true to change them deliberately"
+  if (violation.reason === "unreadable") {
+    return `options of the sameOptionsAs key ${oldKey} in authorized_keys line ${violation.lineNumber} are not readable; refusing to write key ${newKey}; fix that line, ${override}`
+  }
+  if (violation.reason === "variants") {
+    return `the sameOptionsAs key ${oldKey} appears in authorized_keys with ${violation.variantCount} different option sets; refusing to write key ${newKey}; leave one line, ${override}`
+  }
+  return `declared options of key ${newKey} differ from the options of the sameOptionsAs key ${oldKey} on the host (${violation.optionNames.join(", ")}); declare the same options, ${override}`
+}
+
+/**
+ * Note for a target whose `sameOptionsAs` key is not in the file: the guard
+ * did not compare anything, which the result line should say.
+ *
+ * @param content - The read content, or `null` when the file is missing.
+ * @param target - The desired entry.
+ * @returns The note, or `undefined` without guard or with the key present.
+ */
+export function sameOptionsKeyMissingNote(
+  content: null | string,
+  target: AuthorizedKeysTarget
+): string | undefined {
+  if (target.sameOptions === undefined) return undefined
+  const entries = authorizedKeyEntries(content, target.sameOptions.identity)
+  if (entries.optionBlocks.length > 0 || entries.conflictLineNumber !== null) return undefined
+  return "sameOptionsAs key not present; options guard inactive"
+}
+
+/**
  * Map the blocking plan outcomes to a failure. Messages name option names and
  * line numbers only, never option values or line content.
  *
  * @param plan - The content plan.
  * @param label - Module label prefix, e.g. `[ssh.authorizedKeys: alice (present)]`.
- * @returns A failed result for `conflict` and `options-guard`, otherwise `null`.
+ * @param target - The desired entry, for the `sameOptionsAs` message.
+ * @returns A failed result for `conflict`, `options-guard` and `same-options-guard`, otherwise `null`.
  */
-function authorizedKeysPlanFailure(
+export function authorizedKeysPlanFailure(
   plan: AuthorizedKeysContentPlan,
-  label: string
+  label: string,
+  target: AuthorizedKeysTarget
 ): ModuleResult | null {
+  if (plan.kind === "same-options-guard") {
+    return failed(`${label} ${sameOptionsViolationMessage(plan.violation, target)}`)
+  }
   if (plan.kind === "conflict") {
     return failed(
       `${label} authorized_keys line ${plan.lineNumber} references this key but cannot be parsed; fix or remove that line manually`
@@ -282,7 +335,7 @@ function authorizedKeysPlanFailure(
  * @param parameters.user - The target user.
  * @returns `ok` when nothing must change, otherwise `changed`.
  */
-async function convergedAuthorizedKeysResult(
+export async function convergedAuthorizedKeysResult(
   conn: SshConnection,
   parameters: {
     authorizedKeysPath: string
@@ -329,7 +382,7 @@ async function planAuthorizedKeysRewrite(
     target: AuthorizedKeysTarget
     user: string
   }
-): Promise<{ content: string; original: null | string } | { result: ModuleResult }> {
+): Promise<{ content: string; note?: string; original: null | string } | { result: ModuleResult }> {
   const {
     account,
     authorizedKeysPath,
@@ -349,8 +402,9 @@ async function planAuthorizedKeysRewrite(
   }
 
   const plan = planAuthorizedKeysContent(read.content, target)
-  const planFailure = authorizedKeysPlanFailure(plan, label)
+  const planFailure = authorizedKeysPlanFailure(plan, label, target)
   if (planFailure) return { result: planFailure }
+  const note = sameOptionsKeyMissingNote(read.content, target)
 
   const convergedResult = await convergedAuthorizedKeysResult(conn, {
     authorizedKeysPath,
@@ -360,12 +414,15 @@ async function planAuthorizedKeysRewrite(
     sshDirectoryPath,
     user,
   })
-  if (convergedResult.status === "ok") return { result: convergedResult }
+  if (convergedResult.status === "ok") {
+    return { result: note === undefined ? convergedResult : { ...convergedResult, detail: note } }
+  }
 
   // A converged content with drifted ownership or mode is rewritten unchanged
   // so the atomic replace resets ownership and permissions.
   return {
     content: plan.kind === "rewrite" ? plan.content : (read.content ?? ""),
+    ...(note === undefined ? {} : { note }),
     original: read.content,
   }
 }
@@ -451,7 +508,16 @@ async function planAndRewriteAuthorizedKeys(
   const planned = await planAuthorizedKeysRewrite(conn, { ...parameters, account, primaryGroup })
   if ("result" in planned) return planned.result
 
-  return prepareAndRewriteAuthorizedKeys(conn, { account, home, label, planned, primaryGroup })
+  const result = await prepareAndRewriteAuthorizedKeys(conn, {
+    account,
+    home,
+    label,
+    planned,
+    primaryGroup,
+  })
+  return planned.note === undefined || result.status !== "changed"
+    ? result
+    : { ...result, detail: planned.note }
 }
 
 /**
@@ -517,7 +583,7 @@ function checkResultForMissingAuthorizedKeysFiles(
   return state === "present" ? NEEDS_APPLY : "ok"
 }
 
-async function resolveAuthorizedKeysCheckPaths(
+export async function resolveAuthorizedKeysCheckPaths(
   conn: SshConnection,
   user: string,
   state: "absent" | "present"
@@ -607,81 +673,4 @@ export async function checkAuthorizedKeys(
   const read = await readAuthorizedKeys(conn, resolved.account)
   if (read.kind === "failed") return NEEDS_APPLY
   return planAuthorizedKeysContent(read.content, target).kind === "converged" ? "ok" : NEEDS_APPLY
-}
-
-/**
- * Resolve the account and read `authorized_keys` as the target user for the
- * dry-run. A missing privilege-drop tool fails apply, so dry-run reports it
- * too; a symlinked `.ssh` or `authorized_keys` fails the read, so dry-run
- * reports `failed` like apply would.
- *
- * @param conn - The active SSH connection.
- * @param parameters - Getent home, label and target user.
- * @param parameters.home - The validated getent home directory.
- * @param parameters.label - Module label prefix.
- * @param parameters.user - The target user.
- * @returns The read content, or a structured failure.
- */
-async function readForDryRun(
-  conn: SshConnection,
-  parameters: { home: string; label: string; user: string }
-): Promise<{ content: null | string } | { failure: ModuleResult }> {
-  const resolved = await resolveAccountOrFailure(conn, parameters)
-  if ("failure" in resolved) return resolved
-  const read = await readAuthorizedKeys(conn, resolved.account)
-  if (read.kind === "read") return { content: read.content }
-  return {
-    failure: failedCommand(`${parameters.label} failed to read authorized_keys`, read.result),
-  }
-}
-
-/**
- * Read-only dry-run analysis: reports `failed` for the options guard and for
- * an unparseable line that references the key, `ok` when converged, and
- * `changed` otherwise. Never mutates the target.
- *
- * @param conn - The active SSH connection, or `null`.
- * @param parameters - Target entry and user.
- * @param parameters.target - The desired entry.
- * @param parameters.user - The target user.
- * @returns The dry-run module result.
- */
-export async function dryRunAuthorizedKeys(
-  conn: null | SshConnection,
-  parameters: {
-    target: AuthorizedKeysTarget
-    user: string
-  }
-): Promise<ModuleResult> {
-  const {
-    target,
-    target: { state },
-    user,
-  } = parameters
-  if (!conn) return { status: "changed" }
-
-  // A user created earlier in the same run does not exist during a dry run.
-  const pathResolution = await resolveAuthorizedKeysCheckPaths(conn, user, state)
-  if (pathResolution === "needs-apply") return { status: "changed" }
-  if (pathResolution === "ok") return { status: "ok" }
-
-  const { authorizedKeysPath, home, sshDirectoryPath } = pathResolution
-  const label = `[ssh.authorizedKeys: ${user} (${state})]`
-  const read = await readForDryRun(conn, { home, label, user })
-  if ("failure" in read) return read.failure
-
-  const plan = planAuthorizedKeysContent(read.content, target)
-  const planFailure = authorizedKeysPlanFailure(plan, label)
-  if (planFailure) return planFailure
-  // The primary group only matters for the ownership probe of converged content.
-  if (plan.kind !== "converged") return { status: "changed" }
-
-  return convergedAuthorizedKeysResult(conn, {
-    authorizedKeysPath,
-    content: read.content,
-    plan,
-    primaryGroup: await resolvePrimaryGroup(conn, user),
-    sshDirectoryPath,
-    user,
-  })
 }

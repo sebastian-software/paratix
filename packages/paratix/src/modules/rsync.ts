@@ -6,6 +6,7 @@ import { shellQuote } from "../ssh.js"
 import { CommandError } from "../sshHelpers.js"
 import { type Module, type ModuleResult, NEEDS_APPLY, type SshConnection } from "../types.js"
 import { assertValidGroupName, assertValidUserName } from "./posixNames.js"
+import { assertNoPassphraseConfigured } from "./rsyncPassphraseGuard.js"
 import { DEFAULT_RSYNC_TIMEOUT_MILLISECONDS, runRsyncProcess } from "./rsyncProcess.js"
 import {
   cleanupVerifiedKnownHostsFile,
@@ -452,6 +453,7 @@ export const rsync = {
         if (!ssh) return failed("[rsync.sync] SSH connection is required")
 
         try {
+          assertNoPassphraseConfigured(ssh)
           const stdout = await executeRsync({ dryRun: false, options, phase: "apply", ssh })
           return { status: stdout.trim().length > 0 ? "changed" : "ok" }
         } catch (error) {
@@ -463,6 +465,9 @@ export const rsync = {
       },
       async check(ssh: null | SshConnection): Promise<"needs-apply" | "ok"> {
         if (!ssh) return NEEDS_APPLY
+        // A configured passphrase is a permanent configuration error, not a
+        // transient failure: abort before any local process, also in a dry-run.
+        assertNoPassphraseConfigured(ssh)
 
         // R-0000484: tolerate executeRsync failures during check so that
         // transient auth errors or non-zero rsync exits do not abort the

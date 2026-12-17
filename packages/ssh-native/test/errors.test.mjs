@@ -27,6 +27,17 @@ describe("error mapping", () => {
     assert.equal(error.syscallCode, "ECONNREFUSED")
   })
 
+  it("maps KEY_DECRYPT_FAILED with its message", () => {
+    const error = toError(
+      nativeError(
+        "KEY_DECRYPT_FAILED||the private key could not be decrypted: wrong passphrase or corrupted key file"
+      )
+    )
+    assert.equal(error.code, "KEY_DECRYPT_FAILED")
+    assert.equal(error.detail, undefined)
+    assert.match(error.message, /wrong passphrase or corrupted key file/v)
+  })
+
   it("keeps the fallback without a numeric SFTP status", () => {
     const error = toError(nativeError("SFTP_STATUS|unknown|status not exposed"))
     assert.equal(error.sftpStatus, undefined)
@@ -59,6 +70,7 @@ describe("error mapping", () => {
       "ENCRYPTED_KEY",
       "HOST_KEY_REJECTED",
       "INTERNAL",
+      "KEY_DECRYPT_FAILED",
       "PROTOCOL",
       "SFTP_STATUS",
       "TIMEOUT",

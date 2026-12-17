@@ -1,7 +1,9 @@
 // Authentication against the real sshd: H1 (agent login with a user
 // certificate on the TrustedUserCAKeys-only profile), ECDSA P-384/P-521
-// from file and agent, password and keyboard-interactive (PAM, Docker
-// only), and the key and login error codes without secrets in the error.
+// from file and agent, encrypted key files with their passphrase, the
+// fingerprint of the accepted identity, password and keyboard-interactive
+// (PAM, Docker only), and the key and login error codes without secrets in
+// the error.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { describe } from "node:test"
@@ -9,6 +11,7 @@ import { describe } from "node:test"
 import { binding } from "../helpers/binding.mjs"
 import { startAgent } from "./lib/agent.mjs"
 import { check, fixtures, hardProof, target } from "./lib/context.mjs"
+import { publicKeyFingerprint } from "./lib/keys.mjs"
 import {
   connectWithAgent,
   connectWithKeyFile,
@@ -92,6 +95,8 @@ describe("authentication", () => {
           assert.equal(authInfo.method, "agent")
           assert.equal(authInfo.identityKind, "certificate")
           assert.equal(authInfo.algorithm, "ssh-ed25519-cert-v01@openssh.com")
+          // The certified public key, not the certificate.
+          assert.equal(authInfo.publicKeyFingerprint, publicKeyFingerprint(`${certKey}.pub`))
           const whoami = await run(session, "id -un")
           assert.equal(whoami.code, 0)
           assert.equal(whoami.stdout.trim(), target().user)
@@ -109,13 +114,15 @@ describe("authentication", () => {
     ["P-521", "p521", "ecdsa-sha2-nistp521"],
   ]) {
     check(`logs in with an ECDSA ${name} key from a file`, async () => {
-      const session = await connectWithKeyFile(fixtures().keys[curve])
+      const keyPath = fixtures().keys[curve]
+      const session = await connectWithKeyFile(keyPath)
       try {
         assert.deepEqual(session.authInfo, {
           algorithm,
           attempts: 1,
           identityKind: "key",
           method: "publickey",
+          publicKeyFingerprint: publicKeyFingerprint(`${keyPath}.pub`),
         })
         const result = await run(session, "true")
         assert.equal(result.code, 0)
@@ -136,6 +143,7 @@ describe("authentication", () => {
             attempts: 1,
             identityKind: "key",
             method: "agent",
+            publicKeyFingerprint: publicKeyFingerprint(`${keyPath}.pub`),
           })
           const result = await run(session, "true")
           assert.equal(result.code, 0)
@@ -148,11 +156,91 @@ describe("authentication", () => {
     })
   }
 
+  check("reports the fingerprint of the second agent identity the server accepted", async () => {
+    const { keys, unauthorizedKey } = fixtures()
+    // ssh-agent lists identities in the order they were added.
+    const agent = await startAgent([unauthorizedKey, keys.ed25519])
+    try {
+      assert.equal(agent.added[unauthorizedKey], "added")
+      assert.equal(agent.added[keys.ed25519], "added")
+      const session = await connectWithAgent(agent.socket)
+      try {
+        assert.deepEqual(session.authInfo, {
+          algorithm: "ssh-ed25519",
+          attempts: 2,
+          identityKind: "key",
+          method: "agent",
+          publicKeyFingerprint: publicKeyFingerprint(`${keys.ed25519}.pub`),
+        })
+        assert.notEqual(
+          session.authInfo.publicKeyFingerprint,
+          publicKeyFingerprint(`${unauthorizedKey}.pub`)
+        )
+      } finally {
+        await session.close()
+      }
+    } finally {
+      await agent.stop()
+    }
+  })
+
   check("rejects an encrypted key with ENCRYPTED_KEY, without the passphrase", async () => {
     const { encryptedKey, encryptedKeyPassphrase } = fixtures()
     const error = await failure(connectWithKeyFile(encryptedKey))
     assert.equal(error.code, "ENCRYPTED_KEY")
+    assert.match(error.message, /set the passphrase option/v)
     assertNoSecrets(error, [encryptedKeyPassphrase, ...keyMaterial(encryptedKey)])
+  })
+
+  for (const [name, kind, algorithm] of [
+    ["Ed25519", "ed25519", "ssh-ed25519"],
+    ["ECDSA P-384", "p384", "ecdsa-sha2-nistp384"],
+  ]) {
+    check(`logs in with an encrypted ${name} key and its passphrase`, async () => {
+      const { encryptedKeyPassphrase, encryptedKeys } = fixtures()
+      const keyPath = encryptedKeys[kind]
+      const passphrase = Buffer.from(encryptedKeyPassphrase)
+      const session = await connectWithKeyFile(keyPath, { passphrase })
+      try {
+        assert.ok(
+          passphrase.every((byte) => byte === 0),
+          "the passphrase was zero-filled"
+        )
+        assert.deepEqual(session.authInfo, {
+          algorithm,
+          attempts: 1,
+          identityKind: "key",
+          method: "publickey",
+          publicKeyFingerprint: publicKeyFingerprint(`${keyPath}.pub`),
+        })
+        const whoami = await run(session, "id -un")
+        assert.equal(whoami.stdout.trim(), target().user)
+      } finally {
+        await session.close()
+      }
+    })
+
+    check(
+      `rejects a wrong passphrase for an encrypted ${name} key with KEY_DECRYPT_FAILED`,
+      async () => {
+        const { encryptedKeyPassphrase, encryptedKeys } = fixtures()
+        const keyPath = encryptedKeys[kind]
+        const wrong = `wrong-${encryptedKeyPassphrase}`
+        const error = await failure(connectWithKeyFile(keyPath, { passphrase: Buffer.from(wrong) }))
+        assert.equal(error.code, "KEY_DECRYPT_FAILED")
+        assertNoSecrets(error, [wrong, encryptedKeyPassphrase, ...keyMaterial(keyPath)])
+      }
+    )
+  }
+
+  check("ignores a passphrase for an unencrypted key", async () => {
+    const keyPath = fixtures().keys.ed25519
+    const session = await connectWithKeyFile(keyPath, { passphrase: Buffer.from("unused") })
+    try {
+      assert.equal(session.authInfo.publicKeyFingerprint, publicKeyFingerprint(`${keyPath}.pub`))
+    } finally {
+      await session.close()
+    }
   })
 
   check("rejects a DSA key (PKCS#8) with UNSUPPORTED_KEY", async () => {
@@ -186,6 +274,8 @@ describe("authentication", () => {
       )
       try {
         assert.equal(session.authInfo.method, "password")
+        assert.equal(session.authInfo.publicKeyFingerprint, undefined)
+        assert.equal(session.authInfo.identityKind, undefined)
         const result = await run(session, "true")
         assert.equal(result.code, 0)
       } finally {
@@ -208,6 +298,8 @@ describe("authentication", () => {
       )
       try {
         assert.equal(session.authInfo.method, "keyboard-interactive")
+        assert.equal(session.authInfo.publicKeyFingerprint, undefined)
+        assert.equal(session.authInfo.identityKind, undefined)
       } finally {
         await session.close()
       }

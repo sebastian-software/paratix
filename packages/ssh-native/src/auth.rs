@@ -7,6 +7,7 @@ use napi_derive::napi;
 use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::AgentClient;
 use russh::keys::agent::AgentIdentity;
+use russh::keys::ssh_key::public::KeyData;
 use russh::keys::{decode_secret_key, Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
 use zeroize::Zeroizing;
 
@@ -15,14 +16,80 @@ use crate::file_certificate::FileCertificate;
 use crate::handler::ClientHandler;
 use crate::secret::{SecretAnswers, SecretBytes};
 
+/// PEM header of an encrypted PKCS#8 key, matched per line like russh does.
+const ENCRYPTED_PKCS8_HEADER: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----";
+
+/// Marks an encrypted traditional ("legacy") PEM key (RFC 1421).
+const ENCRYPTED_PEM_PROC_TYPE: &str = "Proc-Type: 4,ENCRYPTED";
+
+/// PEM header of a PKCS#1 RSA key, the only legacy PEM russh can decrypt.
+const RSA_PEM_HEADER: &str = "-----BEGIN RSA PRIVATE KEY-----";
+
+/// The only legacy PEM cipher russh decrypts, matched as russh does.
+const AES_128_CBC_DEK_INFO: &str = "DEK-Info: AES-128-CBC,";
+
+/// A private key file and its optional passphrase, both copied out of the
+/// JS buffers synchronously and zeroized on drop.
+pub struct KeyFile {
+    pub key: SecretBytes,
+    /// Used only when the key file is encrypted; ignored otherwise, like
+    /// OpenSSH does.
+    pub passphrase: Option<SecretBytes>,
+}
+
+/// Authentication material as `connect` copies it out of the JS buffers,
+/// before the key file is decoded.
+pub enum AuthRequest {
+    Agent(String),
+    /// A key file and, for certificate login, the certificate bytes; all
+    /// zeroized on drop.
+    KeyFile {
+        file: KeyFile,
+        certificate: Option<SecretBytes>,
+    },
+    /// Copied out of the JS buffer synchronously; zeroized on drop.
+    Password(SecretBytes),
+}
+
+/// Authentication material after the local preflight: key files are decoded
+/// and decrypted, certificates verified.
 pub enum AuthInput {
     Agent(String),
-    /// Copied out of the JS buffer synchronously; zeroized on drop.
-    PrivateKey(SecretBytes),
+    /// Decoded (and decrypted) private key; ssh-key zeroizes it on drop.
+    PrivateKey(Arc<PrivateKey>),
     /// Parsed, locally verified certificate and its zeroizing private key.
     Certificate(Box<FileCertificate>),
     /// Copied out of the JS buffer synchronously; zeroized on drop.
     Password(SecretBytes),
+}
+
+/// Local preflight before TCP: invalid local material fails with its own
+/// code even when the host is unreachable. Decoding a key file can be slow
+/// (bcrypt-pbkdf of an encrypted OpenSSH key), so it runs on the blocking
+/// pool instead of a runtime worker.
+pub async fn prepare_auth(request: AuthRequest) -> BindingResult<AuthInput> {
+    match request {
+        AuthRequest::Agent(socket) => Ok(AuthInput::Agent(socket)),
+        AuthRequest::Password(bytes) => Ok(AuthInput::Password(bytes)),
+        AuthRequest::KeyFile { file, certificate } => {
+            tokio::task::spawn_blocking(move || prepare_key_file(file, certificate)).await?
+        }
+    }
+}
+
+/// Decodes the key file and, with a certificate, verifies it against the key.
+/// Blocking: see [`prepare_auth`].
+pub fn prepare_key_file(
+    file: KeyFile,
+    certificate: Option<SecretBytes>,
+) -> BindingResult<AuthInput> {
+    match certificate {
+        Some(certificate) => Ok(AuthInput::Certificate(Box::new(FileCertificate::prepare(
+            file,
+            certificate,
+        )?))),
+        None => Ok(AuthInput::PrivateKey(Arc::new(decode_key_bytes(file)?))),
+    }
 }
 
 #[napi(object, object_from_js = false)]
@@ -38,6 +105,26 @@ pub struct AuthInfo {
     pub algorithm: Option<String>,
     /// Number of agent identities that were offered before success.
     pub attempts: u32,
+    /// For agent/publickey: `SHA256:` fingerprint (unpadded base64, as
+    /// OpenSSH prints it) of the public key the server accepted. For a
+    /// certificate it is the certified public key, not the certificate.
+    pub public_key_fingerprint: Option<String>,
+}
+
+/// `SHA256:` fingerprint over the SSH wire-format public key blob.
+pub fn fingerprint(key: &KeyData) -> String {
+    key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// Identity kind and fingerprint of an agent identity; for a certificate the
+/// fingerprint of the certified public key.
+fn agent_identity(identity: &AgentIdentity) -> (&'static str, String) {
+    match identity {
+        AgentIdentity::Certificate { certificate, .. } => {
+            ("certificate", fingerprint(certificate.public_key()))
+        }
+        AgentIdentity::PublicKey { key, .. } => ("key", fingerprint(key.key_data())),
+    }
 }
 
 fn auth_failed() -> BindingError {
@@ -60,7 +147,7 @@ pub async fn authenticate(
 ) -> BindingResult<AuthInfo> {
     match input {
         AuthInput::Agent(socket) => agent_auth(handle, user, &socket).await,
-        AuthInput::PrivateKey(bytes) => key_auth(handle, user, bytes).await,
+        AuthInput::PrivateKey(key) => key_auth(handle, user, key).await,
         AuthInput::Certificate(identity) => certificate_auth(handle, user, *identity).await,
         AuthInput::Password(bytes) => password_auth(handle, user, bytes).await,
     }
@@ -99,7 +186,10 @@ async fn agent_auth(
     let rsa = rsa_hash(handle).await;
     for (index, identity) in identities.into_iter().enumerate() {
         let attempts = u32::try_from(index + 1).unwrap_or(u32::MAX);
-        let (kind, algorithm, result) = match identity {
+        // Taken before the identity moves into russh: on success this is the
+        // identity the server accepted.
+        let (kind, public_key_fingerprint) = agent_identity(&identity);
+        let (algorithm, result) = match identity {
             AgentIdentity::Certificate { certificate, .. } => {
                 let algorithm = certificate.algorithm();
                 let hash = if algorithm.clone().is_rsa() {
@@ -111,7 +201,7 @@ async fn agent_auth(
                 let r = handle
                     .authenticate_certificate_with(user, certificate, hash, &mut agent)
                     .await;
-                ("certificate", name, r.map_err(|_| ()))
+                (name, r.map_err(|_| ()))
             }
             AgentIdentity::PublicKey { key, .. } => {
                 let algorithm = key.algorithm();
@@ -125,7 +215,7 @@ async fn agent_auth(
                 let r = handle
                     .authenticate_publickey_with(user, key, hash, &mut agent)
                     .await;
-                ("key", name, r.map_err(|_| ()))
+                (name, r.map_err(|_| ()))
             }
         };
         if let Ok(AuthResult::Success) = result {
@@ -134,6 +224,7 @@ async fn agent_auth(
                 identity_kind: Some(kind.into()),
                 algorithm: Some(algorithm),
                 attempts,
+                public_key_fingerprint: Some(public_key_fingerprint),
             });
         }
         if handle.is_closed() {
@@ -146,16 +237,16 @@ async fn agent_auth(
 async fn key_auth(
     handle: &mut Handle<ClientHandler>,
     user: &str,
-    bytes: SecretBytes,
+    key: Arc<PrivateKey>,
 ) -> BindingResult<AuthInfo> {
-    let key = decode_key_bytes(bytes)?;
+    let public_key_fingerprint = fingerprint(key.public_key().key_data());
     let algorithm = key.algorithm();
     let hash = if algorithm.clone().is_rsa() {
         rsa_hash(handle).await
     } else {
         None
     };
-    let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+    let key = PrivateKeyWithHashAlg::new(key, hash);
     let name = key.algorithm().as_str().to_owned();
     match handle.authenticate_publickey(user, key).await? {
         AuthResult::Success => Ok(AuthInfo {
@@ -163,20 +254,21 @@ async fn key_auth(
             identity_kind: Some("key".into()),
             algorithm: Some(name),
             attempts: 1,
+            public_key_fingerprint: Some(public_key_fingerprint),
         }),
         AuthResult::Failure { .. } => Err(auth_failed()),
     }
 }
 
-pub fn decode_key_bytes(bytes: SecretBytes) -> BindingResult<PrivateKey> {
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
+pub fn decode_key_bytes(file: KeyFile) -> BindingResult<PrivateKey> {
+    let text = std::str::from_utf8(&file.key).map_err(|_| {
         BindingError::new(
             Code::UnsupportedKey,
             "the private key is not a text (PEM/OpenSSH) key",
         )
     })?;
-    let key = decode_private_key(text)?;
-    drop(bytes);
+    let key = decode_private_key(text, file.passphrase.as_ref().map(|p| p.as_slice()))?;
+    drop(file);
     Ok(key)
 }
 
@@ -195,6 +287,8 @@ async fn certificate_auth(
     } else {
         identity.certificate.algorithm()
     };
+    // The certified public key, not the certificate blob.
+    let public_key_fingerprint = fingerprint(identity.certificate.public_key());
     let mut signer = identity.signer;
     match handle
         .authenticate_certificate_with(user, identity.certificate, hash, &mut signer)
@@ -205,6 +299,7 @@ async fn certificate_auth(
             identity_kind: Some("certificate".into()),
             algorithm: Some(algorithm.to_certificate_type()),
             attempts: 1,
+            public_key_fingerprint: Some(public_key_fingerprint),
         }),
         AuthResult::Failure { .. } => Err(BindingError::new(
             Code::AuthFailed,
@@ -215,13 +310,78 @@ async fn certificate_auth(
 
 /// Decodes a private key and rejects key types the binding cannot sign with,
 /// so they fail as `UNSUPPORTED_KEY` before any login attempt.
-fn decode_private_key(text: &str) -> BindingResult<PrivateKey> {
+///
+/// The key is first decoded without a passphrase, so a passphrase given for
+/// an unencrypted file is ignored. Only an encrypted file is decoded again
+/// with the passphrase (see [`decrypt_private_key`] for the error mapping).
+fn decode_private_key(text: &str, passphrase: Option<&[u8]>) -> BindingResult<PrivateKey> {
+    ensure_supported_encrypted_pem(text)?;
     // russh keeps internal, non-zeroized copies while decoding (base64 String
     // and DER Vec in keys/format/mod.rs); the parsed ssh-key PrivateKey
     // zeroizes its key material on drop.
-    let key = decode_secret_key(text, None).map_err(|e| from_key_error(&e))?;
+    let key = match decode_secret_key(text, None) {
+        Ok(key) => key,
+        Err(err) if is_encrypted(&err, text) => decrypt_private_key(text, passphrase)?,
+        Err(err) => return Err(from_key_error(&err)),
+    };
     ensure_signable(&key.algorithm())?;
     Ok(key)
+}
+
+/// russh reports encrypted OpenSSH and PKCS#5 PEM files as `KeyIsEncrypted`.
+/// An encrypted PKCS#8 file decoded without a passphrase is parsed as a plain
+/// one and fails with a parse error instead, so its PEM header decides.
+fn is_encrypted(err: &russh::keys::Error, text: &str) -> bool {
+    matches!(err, russh::keys::Error::KeyIsEncrypted)
+        || text.lines().any(|line| line == ENCRYPTED_PKCS8_HEADER)
+}
+
+/// Rejects encrypted traditional ("legacy") PEM files that russh cannot
+/// decrypt, before any passphrase is tried. russh reads a `DEK-Info:
+/// AES-128-CBC` line under any PEM header and always decodes the plaintext as
+/// PKCS#1 RSA; it ignores every other cipher and then parses the ciphertext
+/// itself. Without this check an encrypted EC PEM would fail as
+/// `KEY_DECRYPT_FAILED` with the correct passphrase, and an AES-256-CBC or
+/// DES-EDE3-CBC file as an unparsable key. Only an RSA PEM encrypted with
+/// AES-128-CBC passes.
+fn ensure_supported_encrypted_pem(text: &str) -> BindingResult<()> {
+    // Lines are matched exactly, like russh does.
+    if !text.lines().any(|line| line == ENCRYPTED_PEM_PROC_TYPE) {
+        return Ok(());
+    }
+    let rsa = text.lines().any(|line| line == RSA_PEM_HEADER);
+    let aes_128_cbc = text
+        .lines()
+        .any(|line| line.starts_with(AES_128_CBC_DEK_INFO));
+    if rsa && aes_128_cbc {
+        Ok(())
+    } else {
+        Err(BindingError::with_detail(
+            Code::UnsupportedKey,
+            "encrypted-pem",
+            "this encrypted PEM key format is not supported; convert it with ssh-keygen -p",
+        ))
+    }
+}
+
+/// Decrypts an encrypted key file. Without a passphrase it is
+/// `ENCRYPTED_KEY`. With one, every decoding failure is `KEY_DECRYPT_FAILED`
+/// (wrong passphrase or corrupted file), except a key type the decrypted file
+/// names that is not supported, which keeps its `UNSUPPORTED_KEY` mapping.
+fn decrypt_private_key(text: &str, passphrase: Option<&[u8]>) -> BindingResult<PrivateKey> {
+    use russh::keys::Error as K;
+    let Some(passphrase) = passphrase else {
+        return Err(BindingError::encrypted_key());
+    };
+    // russh's decode_secret_key only takes the passphrase as `&str`, so a
+    // passphrase that is not valid UTF-8 cannot be passed on at all; it is
+    // reported like a wrong one. The option is documented as UTF-8 only.
+    let passphrase =
+        std::str::from_utf8(passphrase).map_err(|_| BindingError::key_decrypt_failed())?;
+    decode_secret_key(text, Some(passphrase)).map_err(|err| match err {
+        K::UnsupportedKeyType { .. } | K::UnknownAlgorithm(_) => from_key_error(&err),
+        _ => BindingError::key_decrypt_failed(),
+    })
 }
 
 /// russh signs through ssh-key, which this build compiles with Ed25519, ECDSA
@@ -298,95 +458,5 @@ pub fn keyboard_interactive_answers(prompts: usize, password: &Zeroizing<String>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::secret::tests::assert_zeroize_on_drop;
-    use russh::keys::ssh_encoding::Mpint;
-    use russh::keys::ssh_key::private::{DsaKeypair, DsaPrivateKey, Ed25519Keypair, KeypairData};
-    use russh::keys::ssh_key::public::DsaPublicKey;
-    use russh::keys::ssh_key::{Error as KeyError, LineEnding};
-    use russh::keys::EcdsaCurve;
-
-    #[test]
-    fn secrets_of_every_auth_input_are_zeroizing() {
-        for input in [
-            AuthInput::PrivateKey(SecretBytes::default()),
-            AuthInput::Password(SecretBytes::default()),
-        ] {
-            match &input {
-                AuthInput::PrivateKey(bytes) | AuthInput::Password(bytes) => {
-                    assert_zeroize_on_drop(bytes);
-                }
-                AuthInput::Agent(_) | AuthInput::Certificate(_) => {}
-            }
-        }
-    }
-
-    fn openssh_text(key_data: KeypairData) -> Result<Zeroizing<String>, KeyError> {
-        PrivateKey::new(key_data, "ssh-native-unit")?.to_openssh(LineEnding::LF)
-    }
-
-    fn is_unsupported(result: &BindingResult<impl Sized>, detail: &str) -> bool {
-        matches!(result, Err(err) if err.code == Code::UnsupportedKey && err.detail == detail)
-    }
-
-    #[test]
-    fn rejects_an_openssh_dsa_key_as_unsupported() -> Result<(), KeyError> {
-        // Arbitrary positive components: decoding does not check the DSA math.
-        // `from_bytes` takes an unsigned big-endian magnitude, so any leading
-        // byte yields a positive mpint.
-        let mpint = |byte: u8| Mpint::from_bytes(&[byte; 20]);
-        let public = DsaPublicKey::new(mpint(0x11)?, mpint(0x22)?, mpint(0x33)?, mpint(0x44)?)?;
-        let private = DsaPrivateKey::new(mpint(0x55)?)?;
-        let text = openssh_text(KeypairData::Dsa(DsaKeypair::new(public, private)?))?;
-        assert!(text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
-
-        let result = decode_private_key(&text);
-        assert!(is_unsupported(&result, "ssh-dss"), "{:?}", result.err());
-        Ok(())
-    }
-
-    #[test]
-    fn accepts_an_openssh_ed25519_key() -> Result<(), KeyError> {
-        let keypair = Ed25519Keypair::from_seed(&[7; 32]);
-        let text = openssh_text(KeypairData::Ed25519(keypair))?;
-        let result = decode_private_key(&text);
-        assert!(
-            matches!(&result, Ok(key) if key.algorithm() == Algorithm::Ed25519),
-            "{:?}",
-            result.err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn only_signable_algorithms_pass() -> Result<(), KeyError> {
-        for algorithm in [
-            Algorithm::Ed25519,
-            Algorithm::Ecdsa {
-                curve: EcdsaCurve::NistP384,
-            },
-            Algorithm::Rsa { hash: None },
-        ] {
-            assert!(ensure_signable(&algorithm).is_ok(), "{algorithm}");
-        }
-        for algorithm in [
-            Algorithm::Dsa,
-            Algorithm::SkEd25519,
-            Algorithm::SkEcdsaSha2NistP256,
-            Algorithm::new("ssh-unknown@example.com")?,
-        ] {
-            let result = ensure_signable(&algorithm);
-            assert!(is_unsupported(&result, algorithm.as_str()), "{algorithm}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn keyboard_interactive_answers_are_zeroizing() {
-        let password = Zeroizing::new("secret".to_owned());
-        let answers = keyboard_interactive_answers(2, &password);
-        assert_zeroize_on_drop(&answers);
-        assert_eq!(answers.len(), 2);
-    }
-}
+#[path = "auth_tests.rs"]
+mod tests;

@@ -310,6 +310,62 @@ async function execFileCapturingFailure(
   })
 }
 
+const SSH_STRING_LENGTH_BYTES = 4
+const ED25519_RAW_KEY_BYTES = 32
+
+function sshWireString(value: Buffer): Buffer {
+  const length = Buffer.alloc(SSH_STRING_LENGTH_BYTES)
+  length.writeUInt32BE(value.length)
+  return Buffer.concat([length, value])
+}
+
+/**
+ * OpenSSH public key line of an Ed25519 key; the raw key is the last 32
+ * bytes of its SPKI DER encoding.
+ *
+ * @param spkiDer - The SPKI DER public key.
+ * @param comment - Free text after the base64 blob.
+ * @returns The `ssh-ed25519 <blob> <comment>` line.
+ */
+function opensshEd25519PublicKey(spkiDer: Buffer, comment: string): string {
+  const blob = Buffer.concat([
+    sshWireString(Buffer.from("ssh-ed25519")),
+    sshWireString(spkiDer.subarray(-ED25519_RAW_KEY_BYTES)),
+  ])
+  return `ssh-ed25519 ${blob.toString("base64")} ${comment}`
+}
+
+/**
+ * Answer the read-only `authorized_keys` access of `ssh.verifyLogin` for root
+ * and its `id -un` check; every other command fails and is recorded.
+ *
+ * @param parameters - File content and the command logs.
+ * @param parameters.authorizedKeys - Content of `/root/.ssh/authorized_keys`.
+ * @param parameters.commands - Receives every command.
+ * @param parameters.unexpectedCommands - Receives commands without an answer.
+ * @returns The command handler.
+ */
+function rootAuthorizedKeysResponder(parameters: {
+  authorizedKeys: string
+  commands: string[]
+  unexpectedCommands: string[]
+}): (command: string) => CommandResponse {
+  const encoded = Buffer.from(`${parameters.authorizedKeys}\n0`, "latin1").toString("base64")
+  const answers: Array<[(command: string) => boolean, CommandResponse]> = [
+    [(command) => command.includes("getent passwd 'root'"), { code: 0, stdout: "/root\n" }],
+    [(command) => command.includes("realpath -e"), { code: 0, stdout: "none 0 0\n/root\n\n" }],
+    [(command) => command.includes("iflag=nofollow"), { code: 0, stdout: `present\n${encoded}` }],
+    [(command) => command === "id -un", { code: 0, stdout: "root\n" }],
+  ]
+  return (command) => {
+    parameters.commands.push(command)
+    const answer = answers.find(([matches]) => matches(command))
+    if (answer !== undefined) return answer[1]
+    parameters.unexpectedCommands.push(command)
+    return { code: 127 }
+  }
+}
+
 async function startTestSshServer(
   handleCommand: (command: string) => CommandResponse
 ): Promise<TestSshServer> {
@@ -1207,6 +1263,219 @@ export default server({
       expect(JSON.parse(readFileSync(cleanupPath, "utf8"))).toStrictEqual({ count: 0, version: 1 })
       expect(unexpectedCommands).toStrictEqual([])
       expect(run.stdout + run.stderr).not.toContain(value)
+    } finally {
+      await testServer.close()
+      rmSync(tempDirectory, { force: true, recursive: true })
+    }
+  })
+
+  it("resolves a deferred() ssh.passphrase from the library in the CLI and aborts rsync across bundles", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "paratix-passphrase-dist-"))
+    const nodeModulesDirectory = join(tempDirectory, "node_modules")
+    const binDirectory = join(tempDirectory, "bin")
+    const privateKeyPath = join(tempDirectory, "id_ed25519_encrypted")
+    const playbookPath = join(tempDirectory, "playbook.mjs")
+    const readsPath = join(tempDirectory, "reads.jsonl")
+    const observationsPath = join(tempDirectory, "observations.json")
+    const rsyncMarkerPath = join(tempDirectory, "rsync-started")
+    const reference = "op://Synthetic Vault/Deploy Key/passphrase"
+    const passphrase = "synthetic dist passphrase 4711"
+    const { privateKey } = generateKeyPairSync("ed25519", {
+      privateKeyEncoding: { cipher: "aes-256-cbc", format: "pem", passphrase, type: "pkcs8" },
+      publicKeyEncoding: { format: "pem", type: "spki" },
+    })
+    const unexpectedCommands: string[] = []
+    const testServer = await startTestSshServer((command) => {
+      unexpectedCommands.push(command)
+      return { code: 127 }
+    })
+    try {
+      mkdirSync(nodeModulesDirectory)
+      mkdirSync(binDirectory)
+      mkdirSync(join(tempDirectory, "src"))
+      symlinkSync(packedPackageRootDirectory, join(nodeModulesDirectory, "paratix"))
+      writeFileSync(privateKeyPath, privateKey, { mode: 0o600 })
+      writeFileSync(join(tempDirectory, "package.json"), '{ "type": "module" }\n')
+      writeFileSync(
+        join(binDirectory, "op"),
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs"
+appendFileSync(${JSON.stringify(readsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n")
+process.stdout.write(${JSON.stringify(`${passphrase}\n`)})
+`,
+        { mode: 0o700 }
+      )
+      writeFileSync(
+        join(binDirectory, "rsync"),
+        `#!${process.execPath}
+import { writeFileSync } from "node:fs"
+writeFileSync(${JSON.stringify(rsyncMarkerPath)}, "started\\n")
+`,
+        { mode: 0o700 }
+      )
+      writeFileSync(
+        playbookPath,
+        `
+import { writeFileSync } from "node:fs"
+import { rsync, server } from "paratix"
+import { secret } from "paratix/modules"
+export default server({
+  name: "dist-passphrase", host: "127.0.0.1",
+  ssh: {
+    passphrase: secret.provider("1password").deferred(${JSON.stringify(reference)}),
+    ports: [${String(testServer.port)}],
+    privateKey: ${JSON.stringify(privateKeyPath)},
+    strictHostKeyChecking: "no",
+    user: "root",
+  },
+  run: [
+    {
+      name: "observe encrypted-key session",
+      async check(ssh) {
+        writeFileSync(${JSON.stringify(observationsPath)}, JSON.stringify({ authMethod: ssh.getConnectionInfo().authMethod }))
+        return "ok"
+      },
+      async apply() { return { status: "ok" } },
+    },
+    rsync.sync({ src: "./src/", dest: "/srv/app" }),
+  ],
+})
+`
+      )
+      const run = await execFileCapturingFailure(
+        process.execPath,
+        [join(packedPackageRootDirectory, "dist/cli.js"), "apply", playbookPath],
+        {
+          cwd: tempDirectory,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDirectory}:${String(process.env.PATH)}`,
+            SSH_AUTH_SOCK: "",
+          },
+          killSignal: "SIGTERM",
+          maxBuffer: CLI_COMMAND_MAX_BUFFER,
+          timeout: CLI_COMMAND_TIMEOUT_MS,
+        }
+      )
+      const output = run.stdout + run.stderr
+      // The handle created by dist/index.js passed validation in dist/cli.js, was
+      // resolved once through `op read`, and decrypted the key for the session.
+      expect(
+        readFileSync(readsPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as unknown)
+      ).toStrictEqual([["read", "--", reference]])
+      expect(JSON.parse(readFileSync(observationsPath, "utf8"))).toStrictEqual({
+        authMethod: "privateKey",
+      })
+      // rsync in dist/index.js saw the passphrase flag of the CLI's connection
+      // and aborted before starting a local process.
+      expect(run.exitCode).not.toBe(0)
+      expect(output).toContain("unencrypted deploy key")
+      expect(existsSync(rsyncMarkerPath)).toBe(false)
+      expect(unexpectedCommands).toStrictEqual([])
+      expect(output).not.toContain(passphrase)
+    } finally {
+      await testServer.close()
+      rmSync(tempDirectory, { force: true, recursive: true })
+    }
+  })
+
+  it("runs ssh.verifyLogin from the library over the CLI connection with a deferred() passphrase (#315)", async () => {
+    const tempDirectory = mkdtempSync(join(tmpdir(), "paratix-verify-login-dist-"))
+    const nodeModulesDirectory = join(tempDirectory, "node_modules")
+    const binDirectory = join(tempDirectory, "bin")
+    const mainKeyPath = join(tempDirectory, "id_main")
+    const newKeyPath = join(tempDirectory, "id_new_encrypted")
+    const playbookPath = join(tempDirectory, "playbook.mjs")
+    const readsPath = join(tempDirectory, "reads.jsonl")
+    const reference = "op://Synthetic Vault/Rotation Key/passphrase"
+    const passphrase = "synthetic rotation passphrase 0815"
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519", {
+      privateKeyEncoding: { cipher: "aes-256-cbc", format: "pem", passphrase, type: "pkcs8" },
+      publicKeyEncoding: { format: "der", type: "spki" },
+    })
+    const newPublicKey = opensshEd25519PublicKey(publicKey, "rotation")
+    const commands: string[] = []
+    const unexpectedCommands: string[] = []
+    const testServer = await startTestSshServer(
+      rootAuthorizedKeysResponder({
+        authorizedKeys: `${newPublicKey}\n`,
+        commands,
+        unexpectedCommands,
+      })
+    )
+    try {
+      mkdirSync(nodeModulesDirectory)
+      mkdirSync(binDirectory)
+      symlinkSync(packedPackageRootDirectory, join(nodeModulesDirectory, "paratix"))
+      writeFileSync(mainKeyPath, testServer.privateKey, { mode: 0o600 })
+      writeFileSync(newKeyPath, privateKey, { mode: 0o600 })
+      writeFileSync(join(tempDirectory, "package.json"), '{ "type": "module" }\n')
+      writeFileSync(
+        join(binDirectory, "op"),
+        `#!${process.execPath}
+import { appendFileSync } from "node:fs"
+appendFileSync(${JSON.stringify(readsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n")
+process.stdout.write(${JSON.stringify(`${passphrase}\n`)})
+`,
+        { mode: 0o700 }
+      )
+      writeFileSync(
+        playbookPath,
+        `
+import { server } from "paratix"
+import { secret, ssh } from "paratix/modules"
+export default server({
+  name: "dist-verify-login", host: "127.0.0.1",
+  ssh: {
+    ports: [${String(testServer.port)}],
+    privateKey: ${JSON.stringify(mainKeyPath)},
+    strictHostKeyChecking: "no",
+    user: "root",
+  },
+  run: [
+    ssh.verifyLogin("root", {
+      passphrase: secret.provider("1password").deferred(${JSON.stringify(reference)}),
+      privateKey: ${JSON.stringify(newKeyPath)},
+      publicKey: ${JSON.stringify(newPublicKey)},
+    }),
+  ],
+})
+`
+      )
+      const run = await execFileCapturingFailure(
+        process.execPath,
+        [join(packedPackageRootDirectory, "dist/cli.js"), "apply", playbookPath],
+        {
+          cwd: tempDirectory,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            PATH: `${binDirectory}:${String(process.env.PATH)}`,
+            SSH_AUTH_SOCK: "",
+          },
+          killSignal: "SIGTERM",
+          maxBuffer: CLI_COMMAND_MAX_BUFFER,
+          timeout: CLI_COMMAND_TIMEOUT_MS,
+        }
+      )
+      const output = run.stdout + run.stderr
+      // dist/index.js found the isolated check that dist/cli.js registered,
+      // resolved the handle once and logged in with the encrypted new key.
+      expect({ exitCode: run.exitCode, output }).toMatchObject({ exitCode: 0 })
+      expect(output).toContain("ssh.verifyLogin: root SHA256:")
+      expect(
+        readFileSync(readsPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as unknown)
+      ).toStrictEqual([["read", "--", reference]])
+      expect(commands.filter((command) => command === "id -un")).toHaveLength(1)
+      expect(unexpectedCommands).toStrictEqual([])
+      expect(output).not.toContain(passphrase)
     } finally {
       await testServer.close()
       rmSync(tempDirectory, { force: true, recursive: true })
