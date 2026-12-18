@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/sebastian-software/paratix/compare/ssh-native-v0.27.1...ssh-native-v0.28.0) (2026-12-18)
+
+
+### Features
+
+* **ssh:** rotate SSH login keys in two steps ([#316](https://github.com/sebastian-software/paratix/issues/316)) ([ab4a1c7](https://github.com/sebastian-software/paratix/commit/ab4a1c7ef590dace4ddc1d48e90ce93d41904d08))
+
 ## [0.27.1](https://github.com/sebastian-software/paratix/compare/ssh-native-v0.27.0...ssh-native-v0.27.1) (2026-12-14)
 
 
